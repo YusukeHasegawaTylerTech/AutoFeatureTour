@@ -1,0 +1,45 @@
+15:41:51 run folder: C:\Users\yusuke.hasegawa\source\repos\AutoFeatureTour\out\report-to-rms\20261125-104151-rg5x
+15:41:51 rw-client: running at http://localhost:4201/
+15:41:51 rw-cloud: running at http://127.0.0.1:3000/__rw/health
+15:41:51 rw-agent: running at https://localhost:6615/healthcheck/live
+15:41:51 rms-local-dev: rms-api: already running at https://localhost:6600/; using it (it won't be stopped)
+15:41:51 rms-local-dev: rms-web: already running at http://localhost:4200/; using it (it won't be stopped)
+15:41:51 rms-local-dev: local environment at http://localhost:4200 as dev
+15:42:05 scene-01 start (25.6 s)
+15:42:06 scene-01 end (1.3 s)
+15:42:06 scene-02 start (10.4 s)
+15:43:05 captured reportId = "b6569d20-efef-4811-8df2-aa109c5c72e1"
+15:43:06 captured incident = "2026-00000025"
+15:43:06 scene-02 end (60.1 s)
+15:43:07 scene-03 start (2.4 s)
+15:43:08 scene-03 step 1 FAILED: action blocked: the element is covered by <forge-dialog.full-screen-dialog> (did you mean "Report Narratives Not started", "Vehicles Not started", "Documents Not started"?)
+15:43:28 scene-03 step 2: retrying (Target not found: {"role":"textbox","name":"/Rich Text Editor/"})
+15:43:49 scene-03 step 2 FAILED: Target not found: {"role":"textbox","name":"/Rich Text Editor/"}
+15:44:09 scene-03 step 3: retrying (Target not found: {"role":"textbox","name":"/Rich Text Editor/"})
+15:44:30 scene-03 step 3 FAILED: Target not found: {"role":"textbox","name":"/Rich Text Editor/"}
+15:45:00 scene-03 step 4 FAILED: Verification failed: {"role":"button","name":"Report Narratives Complete"} is not on the page (http://localhost:4201/reports/b6569d20-efef-4811-8df2-aa109c5c72e1/section/import) (did you mean "Complete", "Report Narratives Not started"?)
+15:45:00 scene-03 end (113.5 s)
+15:45:01 scene-04 start (7.6 s)
+15:45:01 scene-04 step 1 FAILED: action blocked: the element is covered by <forge-dialog.full-screen-dialog>
+15:45:21 scene-04 step 2: retrying (Target not found: {"role":"switch","name":"Report Complete"})
+15:45:43 scene-04 step 2 FAILED: Target not found: {"role":"switch","name":"Report Complete"} (did you mean "Complete", "General Complete", "Report tools"?)
+15:45:44 scene-04 step 3 FAILED: action blocked: the element is covered by <forge-dialog.full-screen-dialog> (did you mean "Review / Error Check", "Error Check", "Error"?)
+15:46:14 scene-04 step 4 FAILED: Verification failed: {"role":"heading","name":"No errors found. Great job!"} is not on the page (http://localhost:4201/reports/b6569d20-efef-4811-8df2-aa109c5c72e1/section/import) (did you mean "Error"?)
+15:46:34 scene-04 step 5: retrying (Target not found: {"role":"combobox","name":"Reviewer"})
+15:46:55 scene-04 step 5 FAILED: Target not found: {"role":"combobox","name":"Reviewer"}
+15:47:15 scene-04 step 6: retrying (Target not found: {"role":"option","name":"test"})
+15:47:36 scene-04 step 6 FAILED: Target not found: {"role":"option","name":"test"}
+15:47:57 scene-04 step 7: retrying (Target not found: {"role":"button","name":"Submit"})
+15:48:18 scene-04 step 7 FAILED: Target not found: {"role":"button","name":"Submit"}
+15:48:48 scene-04 step 8 FAILED: Verification failed: {"role":"tab","name":"My reports"} is not on the page (http://localhost:4201/reports/b6569d20-efef-4811-8df2-aa109c5c72e1/section/import) (did you mean "Search reports"?)
+15:48:48 scene-04 end (227.3 s)
+15:48:48 scene-05 start (19.2 s)
+15:49:54 saved login expired: signing in (separate browser, not recorded)
+15:50:06 setup step 8: retrying (Target not found: "#cjisAcknowledgment")
+15:50:12 setup step 8 skipped: Target not found: "#cjisAcknowledgment"
+15:50:17 saved login: C:\Users\yusuke.hasegawa\source\repos\AutoFeatureTour\auth\rw-local\local\reviewer.json
+15:51:23 scene-05 step 1 FAILED: signInAs reviewer: signed in, but [role=tab] isn't on http://localhost:4201/reports/b6569d20-efef-4811-8df2-aa109c5c72e1/section/import: check the role's signedIn / checkPath
+15:51:24 scene-05 step 2 FAILED: action blocked: the element is covered by <forge-dialog.full-screen-dialog> (did you mean "Error Check Field Changes Report Summary Contributor Summary", "Contributor Summary", "Report Summary"?)
+15:51:54 scene-05 step 3 FAILED: Verification failed: {"role":"heading","name":"Steele, Ben"} is not on the page (http://localhost:4201/reports/b6569d20-efef-4811-8df2-aa109c5c72e1/section/import) (did you mean "745 - Steele, Ben 11/25/2026 10:42 AM Primary In progress"?)
+15:52:15 scene-05 step 4: retrying (Target not found: {"role":"group","name":"Review actions for this contribution"})
+15:52:36 scene-05 step 4 FAILED: Target not found: {"role":"group","name":"Review actions for this contribution"}

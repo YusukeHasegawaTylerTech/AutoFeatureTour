@@ -4,6 +4,8 @@
 //   /overlay    a Save button under a full-page overlay (blocked action)
 //   /pinned     a long page with a fixed footer over its last button, a CSS-uppercased "Paused", a random #code
 //   /disabled   a disabled Save button
+//   /offsetframe an iframe placed away from the page's corner, its button under a decoy at the page point's
+//               frame-local equivalent (a covered-check that forgets the frame's offset hits the decoy)
 //   /xhr500     Save calls /api/fail (HTTP 500) and shows an error toast
 //   /pageerror  Save throws an uncaught exception
 //   /busy       a spinner that never goes away (page never settles)
@@ -38,6 +40,10 @@ const PAGES = {
 <div class="bar" style="position:fixed;left:0;right:0;bottom:0;height:140px;background:#ddd">Toolbar</div>`,
     `code.textContent = 'C' + Math.random().toString(36).slice(2, 8).toUpperCase(); low.onclick = () => { clicked.textContent = 'low clicked'; };`),
   '/disabled': page('Disabled', `<h1>Disabled</h1><button disabled>Save</button>`),
+  // The frame's content starts at (304, 204) on the page and its button at about (20, 250) in the frame, so the
+  // button's page point (about 350, 465) read as a frame point lands on the decoy at (250..550, 400..490).
+  '/offsetframe': page('Offset frame', `<h1>Offset frame</h1><iframe title="inner" style="position:absolute;left:300px;top:200px;width:700px;height:500px;border:4px solid #888"
+srcdoc="<body style='margin:0;font:16px sans-serif'><div id=decoy style='position:absolute;left:250px;top:400px;width:300px;height:90px;background:#eee'></div><button id=go style='position:absolute;left:20px;top:250px'>Go</button><p id=done style='position:absolute;left:20px;top:300px'></p><script>go.onclick=()=>{done.textContent='went'}</script></body>"></iframe>`),
   '/xhr500': page('XHR', `<h1>Server error</h1><button id="save">Save</button><div id="toast"></div>`,
     `save.onclick = async () => { const r = await fetch('/api/fail?access_token=abc123secret'); if (!r.ok) { toast.className = 'toast'; toast.textContent = 'Error: something went wrong'; console.error('save failed with ' + r.status); } };`),
   '/pageerror': page('Throws', `<h1>Throws</h1><button id="save">Save</button>`,

@@ -566,12 +566,23 @@ export async function accountSwitcher(cfg, cfg0, composed, { outDir, log, option
       await settle(t.page, cfg.ready);
       return !login.signedIn || t.page.locator(login.signedIn).first().waitFor({ timeout: timeouts.waitFor ?? 15000 }).then(() => true, () => false);
     };
+    // Signing in again happens in another browser while the recorded page waits on a sign-in screen: that stretch
+    // (the failed check, up to its waitFor timeout, and the renewal) is cut from the video, and pacing skips it.
+    const since = () => (t.current ? t.now() : null);
+    const cut = from => {
+      if (from === null || !t.current) return;
+      const end = t.now();
+      t.markWait?.('offCamera', from, end);
+      t.current.shift = (t.current.shift ?? 0) + (end - from);
+    };
     const file = composed.authFile(role);
-    if (!fs.existsSync(file)) await logins[role].renew('no saved login');
+    if (!fs.existsSync(file)) { const from = since(); await logins[role].renew('no saved login'); cut(from); }
     await apply(t, file, keep);
+    const checkFrom = since();
     if (!(await signedIn())) {
       await logins[role].renew('saved login expired');
       await apply(t, file, keep);
+      cut(checkFrom);
       if (!(await signedIn())) throw new Failure('login', `signInAs ${role}: signed in, but ${login.signedIn} isn't on ${t.page.url()}: check the role's signedIn / checkPath`);
     }
     t.account = role;
@@ -582,7 +593,7 @@ export async function accountSwitcher(cfg, cfg0, composed, { outDir, log, option
 /**
  * Saved login for the run's role: beforeStart() signs in (off camera, separate browser) when there's no saved state,
  * it's too old or --fresh-login; ensure(t) opens the check page and, if the session has expired, signs in again and
- * restarts the browser context.
+ * restarts the browser context (before any scene) or loads the new session into it (once scenes have been filmed).
  */
 export function makeLogin(cfg, cfg0, composed, { outDir, log, options = {}, baseUrl }) {
   const state = cfg.login ? composed.authFile(cfg.login.role) : null;
@@ -621,7 +632,14 @@ export function makeLogin(cfg, cfg0, composed, { outDir, log, options = {}, base
       if (await signedIn()) return;
       if (fresh) throw new Failure('login', `signed in, but ${cfg.login.signedIn} isn't on ${t.page.url()}: check login.signedIn / login.checkPath`);
       await signIn('saved login expired');
-      await t.restart(startOpts); // a fresh context with the new session; nothing has been filmed yet
+      if (t.filmed) {
+        // Another platform's first scene, after the tour's own were filmed: a new context would discard their video,
+        // so the renewed session goes into this one (and a new document drops the old one held in memory).
+        await t.loadSession(JSON.parse(fs.readFileSync(state, 'utf8')));
+        await t.page.goto('about:blank').catch(() => {});
+      } else {
+        await t.restart(startOpts); // a fresh context with the new session; nothing has been filmed yet
+      }
       if (!(await signedIn())) throw new Failure('login', `signed in again, but ${cfg.login.signedIn} isn't on ${t.page.url()}: check login.signedIn / login.checkPath`);
       log('saved login expired; signed in again');
     },

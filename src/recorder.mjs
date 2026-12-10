@@ -159,8 +159,13 @@ export class Tour {
     return this.page;
   }
 
+  /** True once a scene has been filmed: from then on the context (and its video) must not be replaced. */
+  get filmed() { return this.timings.length > 0; }
+
   /** A fresh browser context (e.g. after re-login), before any scene: the old one and its video are discarded. */
   async restart(opts) {
+    // Discarding the context after a scene would delete its footage (and the timings say nothing was filmed).
+    if (this.filmed) throw new Error(`restart after ${this.timings.length} filmed scene(s) would discard their video: use loadSession`);
     const old = this.page?.video();
     await this.context?.close().catch(() => {});
     await old?.delete().catch(() => {});
@@ -169,6 +174,30 @@ export class Tour {
     this.waits = [];
     this.notes = [];
     return this.start(opts);
+  }
+
+  /**
+   * Loads a saved login (Playwright storage state: cookies, local storage per origin) into the running context, so
+   * the recording carries on: e.g. a platform's session renewed partway through a tour. Other cookies and origins are
+   * left as they are (another platform's session stays signed in). Local storage is written through a short-lived
+   * page that serves a blank document for each origin (the app never loads there); its video is deleted.
+   */
+  async loadSession(state) {
+    if (state.cookies?.length) await this.context.addCookies(state.cookies);
+    const origins = (state.origins ?? []).filter(o => o.origin);
+    if (!origins.length) return;
+    const p = await this.context.newPage();
+    try {
+      await p.route('**/*', r => r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>session</title>' }));
+      for (const o of origins) {
+        await p.goto(new URL('/', o.origin).href);
+        await p.evaluate(items => { localStorage.clear(); for (const { name, value } of items) localStorage.setItem(name, value); }, o.localStorage ?? []);
+      }
+    } finally {
+      const v = p.video();
+      await p.close().catch(() => {});
+      await v?.delete().catch(() => {});
+    }
   }
 
   now() { return (Date.now() - this.t0) / 1000; }
@@ -383,6 +412,10 @@ export function startProcess(exe, args = [], { env, cwd, logFile, shell = false,
  * move the element out from under), or { detached } if the element left the page.
  */
 async function coveredBy(target, x, y) {
+  // (x, y) is a point on the top-level page (where the cursor clicks), but the check runs in the element's own
+  // document: inside an iframe, take each enclosing frame's position (and border) off, or the point names whatever
+  // sits at that offset in the frame.
+  const { dx, dy } = await frameOffset(target);
   return target.evaluate((el, [px, py]) => {
     const hit = document.elementFromPoint(px, py);
     if (!hit || el === hit || el.contains(hit) || hit.contains(el) || (el.getRootNode?.() !== document && el.getRootNode().host?.contains(hit))) return null;
@@ -392,7 +425,26 @@ async function coveredBy(target, x, y) {
     // A modal backdrop is fixed too, but covers the whole screen: scrolling can't help, so it isn't "pinned".
     if (pinned) { const r = hit.getBoundingClientRect(); if (r.width * r.height > 0.6 * innerWidth * innerHeight) pinned = false; }
     return { by: d(hit), pinned };
-  }, [x, y]).catch(e => (/detached|not attached/i.test(e.message) ? { detached: true } : null));
+  }, [x - dx, y - dy]).catch(e => (/detached|not attached/i.test(e.message) ? { detached: true } : null));
+}
+
+/** Where the element's document starts on the top-level page: the sum of its enclosing frames' content origins. */
+async function frameOffset(target) {
+  let dx = 0, dy = 0;
+  const handle = await target.elementHandle({ timeout: 2000 }).catch(() => null);
+  let frame = handle ? await handle.ownerFrame().catch(() => null) : null;
+  await handle?.dispose().catch(() => {});
+  while (frame?.parentFrame()) {
+    const element = await frame.frameElement().catch(() => null);
+    const box = element ? await element.boundingBox().catch(() => null) : null;
+    if (!box) break;
+    const [left, top] = await element.evaluate(e => [e.clientLeft, e.clientTop]).catch(() => [0, 0]);
+    dx += box.x + left;
+    dy += box.y + top;
+    await element.dispose().catch(() => {});
+    frame = frame.parentFrame();
+  }
+  return { dx, dy };
 }
 
 /** The last lines of a log, indented for an error message ('' if there's no log). */

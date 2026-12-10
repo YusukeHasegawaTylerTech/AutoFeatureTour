@@ -87,6 +87,11 @@ describe('failure modes', { concurrency: 3, timeout: 900000 }, () => {
     assertBundle(r.out);
   });
 
+  test('a click inside an iframe away from the corner is not reported as covered', async () => {
+    const r = await tour([{ click: { role: 'button', name: 'Go', frame: 'iframe' } }, { verify: { text: 'went', frame: 'iframe' } }], { url: '/offsetframe' });
+    assert.equal(r.code, 0, r.log);
+  });
+
   test('disabled element: SCRIPT, exit 2', async () => {
     const r = await tour([{ click: { role: 'button', name: 'Save' } }], { url: '/disabled' });
     assert.equal(r.code, 2, r.log);
