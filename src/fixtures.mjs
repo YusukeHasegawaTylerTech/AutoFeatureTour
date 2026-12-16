@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Failure } from './failures.mjs';
-import { Ledger, openLedgers, undoAll } from './ledger.mjs';
+import { Ledger, openLedgers, runInUse, undoAll } from './ledger.mjs';
 import { fillArtifacts, runSteps } from './steps.mjs';
 import { run } from './util.mjs';
 
@@ -186,7 +186,8 @@ export function earlierOpen(outDir, doc) {
   return openLedgers(path.dirname(base), { name: path.basename(base), platform: doc.platform, env: doc.env })
     // A live stage's data is in use (someone is testing by hand on it), and a stage ended with "keep" was kept on
     // purpose: only `aft stage end` or an explicit `aft cleanup` undoes those.
-    .filter(f => path.resolve(f.dir) !== path.resolve(outDir) && !f.ledger.doc.stage?.live && !f.ledger.doc.stage?.kept);
+    // A run still going in another process (`aft run` twice at once) is using its data: it isn't "left behind".
+    .filter(f => path.resolve(f.dir) !== path.resolve(outDir) && !f.ledger.doc.stage?.live && !f.ledger.doc.stage?.kept && !runInUse(f.dir, f.ledger.doc));
 }
 
 /**

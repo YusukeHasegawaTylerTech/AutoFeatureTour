@@ -59,8 +59,9 @@ aft ui                                                                       # t
 start.cmd                                                                    # or `node start.mjs`: the UI in its own window, reusing a running server; a server it started stops when the last UI window closes
 ```
 
-Add `--json` to any command for one JSON result on stdout (see "Agent primitives"). Exit codes: 0 ok · 1 usage/config · 2 SCRIPT failure · 3 app unreachable · 4 CRITERION failure · 5 APP error (see
-"When a run fails"). Nothing prompts unless you ask (`login --manual`, `--headed --pause`).
+Add `--json` to any command for one JSON result on stdout (see "Agent primitives"). Exit codes: 0 ok · 1 usage/config · 2 SCRIPT failure · 3 app unreachable · 4 CRITERION failure · 5 APP error · 8 BUSY (see
+"When a run fails"). Several commands at once are safe: they wait for each other where they share an app's data, or
+see "Running several at once". Nothing prompts unless you ask (`login --manual`, `--headed --pause`).
 
 Run folder contents: `tour_<name>-<run id>.mp4` (the video, named after the run folder, e.g. `tour_TODO-202-clear-completed-20261110-115734-qqsn.mp4`, so a copy still says which run made it; runs made before have `tour.mp4`), `tour_<name>-<run id>.vtt` (captions, same name), `recording.webm` (raw browser recording),
 `clips/` (per scene), `scene-NN.wav` (narration), `timings.json` (scene windows in the recording), `timeline.json` (machine time against video time; see Timeline), `screens/`
@@ -170,6 +171,7 @@ reporting are deterministic (no LLM on the run path). Classes describe what was 
 | 5 | APP | during a step the app showed its error UI (`"errors"`), returned an HTTP error or threw an uncaught exception (per `"appErrors"`), or a page didn't finish loading |
 | 6 | LOGIN | signing in didn't reach a signed-in page (also: an expired session with no credentials to sign in again) |
 | 7 | TOOLING | a local tool failed: ffmpeg, the voice, the browser, or the disk |
+| 8 | BUSY | another aft process holds what the command needs (the app's data, a login being renewed), and it was told not to wait (`--no-wait`, or `--wait-timeout` ran out); see "Running several at once" |
 | 130 | INTERRUPTED | Ctrl+C or a kill signal; the partial report and bundle are written and marked incomplete |
 
 Every run writes `report.json` (schema `aft-report/1`, written after each scene too, so a crash leaves it current) and
@@ -490,6 +492,54 @@ environment (else exit 1), and the reset runs once before the first tour. The ba
 and status passed | failed | interrupted | skipped) and `batch.md`. Exit code: 0 if every tour passed, else the first
 failure's. `--stop-on-fail` skips the rest after a failure; Ctrl+C stops the current tour (exit 130) and marks the rest
 skipped.
+
+### Running several at once: leases
+
+Any number of terminals, scripts (`&`) and checkouts may run aft at the same time: each command waits for what it
+needs and carries on when it's free, so everything gets done eventually. Runs are isolated by their folders, browsers
+and ports; the app, its data and the saved logins are shared. So every aft process takes **leases** on what it uses
+(`src/leases.mjs`), all in one file inside the tool's folder, `.locks/leases.json` (git-ignored), so every terminal
+using this checkout sees the same leases. Another checkout (a clone, a git worktree) has its own `.locks/` and doesn't
+see them: give both the same `AFT_LOCK_DIR` if they drive the same app. There is no daemon: each process reads and
+changes the file itself.
+
+| lease | taken by | rule |
+|---|---|---|
+| `data:<platform>/<env>` | run, validate, stage (while staging, and its undo at `stage end`), reset | exclusive by default; shared per the policy below; `aft reset` always exclusive (and refused while a stage is live there) |
+| `runs:<platform>/<env>` | the same, with `maxRuns` | at most `maxRuns` at once in that environment |
+| `slots` | run, validate, a stage while it builds (anything driving a browser) | at most `AFT_MAX_RUNS` (default 3; `0`: no limit) on the machine, so ten terminals don't make every run slow and flaky |
+| `app:<health url>` | anything that attaches to or launches a service (runs, sessions, stages) | shared; a service aft started stops when the **last** holder lets go, not when the run that started it ends |
+| `start:<health url>` | probe-then-launch, for a moment | two runs never both start the app |
+| `login:<auth file>` | signing in and saving a login | one renewal at a time; a run that waited uses the login another run just saved instead of signing in again |
+
+A command that needs a lease another process holds **waits**, as long as it takes ("lease: waiting for data:myapp/local,
+held by aft run (…), pid 1234"), in order per key: a waiting exclusive claim is not overtaken by later shared ones, and
+a command waiting for one key takes no slot meanwhile. `--no-wait` makes it exit 8 (**BUSY**) instead; `--wait-timeout
+<s>` waits at most that long. `aft leases` lists every holder and waiter on the machine, and the services aft started.
+
+**Crashes.** Each process holding a lease touches a heartbeat file (`beats/` beside leases.json) every 3 s, from a
+worker thread, so it keeps beating while aft is busy in ffmpeg. The next reader drops a holder whose process is gone at
+once, and one whose heartbeat stopped for 30 s (a crash whose pid Windows gave to another program) once it has seen it
+stopped for another 15 s, so a sleeping laptop doesn't drop live holders when it wakes up. A service aft started is
+stopped only if its pid still belongs to it (the process's start time). A run's startup cleanup ("earlier runs left data
+behind") and `aft cleanup` skip runs that are still running in another process (run.json `running` and the same
+heartbeat check).
+
+Per platform or environment (the environment's keys win):
+
+```json
+"concurrency": { "data": "exclusive" | "tagged" | "shared", "maxRuns": 2 }
+```
+
+`exclusive` (default): one run at a time on that environment's data. `tagged` (default when `"shared": true`): side by
+side when the tour tags what it creates with `{run.tag}` (the same checks as the shared-environment warnings), else
+exclusive. `shared`: always side by side (tours that never touch the same records). Tours without a platform take no
+data lease. Leases are per machine: people on **other machines** using the same shared environment (QA) aren't seen,
+which is what `tagged` data is for. Ctrl+C in the terminal of the run that started a service also signals the service
+(the terminal's whole process group).
+
+`aft batch <tours> --parallel N` runs up to N tours of one batch at once, starting each as soon as its leases are free
+beside what any aft process holds, in the order given.
 
 ### Lifecycle
 
@@ -880,7 +930,7 @@ runs on, and the tour picks that platform's environment and role:
 - **Rendering never depends on an LLM.** LLMs may write scripts; scripts are files a person can review.
 - `--llm claude` sends the discovery inventory, story text and the platform's notes to Claude; with `--converse` it also sends the live
   page's ARIA tree, text and errors from the probes (masked and redacted as reports are). Only use it where that's allowed.
-- Never commit `out/`, `auth/`, `.sessions/` or `.env`.
+- Never commit `out/`, `auth/`, `.sessions/`, `.locks/` or `.env`.
 
 ## Troubleshooting
 
@@ -904,6 +954,9 @@ runs on, and the tour picks that platform's environment and role:
 | `looks like a path Git Bash rewrote` | `export MSYS_NO_PATHCONV=1`, or run from PowerShell |
 | `session … is busy` | another call is still running on that session; wait, or start a second one with `--session <name>` |
 | `stopped waiting for the try-step call c-…` | the call is still running on the session: `aft session wait <id> --session <name>` |
+| `lease: waiting for data:<p>/<env>: …` | another aft process (named, with its pid and run folder) is using that environment's data: it carries on when that one ends. `aft leases` lists every holder; `"concurrency"` in the platform lets runs share it |
+| `lease: waiting for slots (limit 3)` | that many runs are using a browser on this machine already: it starts when one ends; `AFT_MAX_RUNS` changes the limit |
+| `BUSY: … needs …, held by …` (exit 8) | the same, with `--no-wait` / `--wait-timeout`; run it later, or without `--no-wait` |
 | scene overruns its narration | a step waited for its timeout; mark it `"optional": true` (3 s limit) or fix the target |
 
 Reading a trace: `npx playwright show-trace out/<name>/<run>/trace-failed.zip` shows every action with DOM
@@ -917,6 +970,6 @@ fixtures, init · `platform-cli.mjs` `aft platform` · `session.mjs` / `session-
 try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mjs` the app a command targets · `recorder.mjs` Tour (paced recording, cursor, trace, mask) · `discover.mjs` crawl ·
 `plan.mjs` heuristic and Claude planners, stories · `converse.mjs` generate as a conversation · `capture.mjs` recording by hand ·
 `narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
-`doctor.mjs` checks · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
+`doctor.mjs` checks · `leases.mjs` leases between aft processes (heartbeats, run slots) · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
 decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
 hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results. Tests: `npm test`.

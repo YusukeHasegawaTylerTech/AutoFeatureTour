@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { procAlive, procToken, startHeartbeat } from './leases.mjs';
 
 export const SCHEMA_LEDGER = 'aft-ledger/1';
 const OPEN = new Set(['pending', 'done']);
@@ -26,7 +27,10 @@ export function runTag(outDir) {
 export class Ledger {
   constructor(file, meta = {}) {
     this.file = file;
-    this.doc = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { schema: SCHEMA_LEDGER, ...meta, startedAt: new Date().toISOString(), items: [] };
+    // pid: the process that is running it (src/ledger.mjs runInUse: a live run's data is never undone by another run).
+    // proc: the process uniquely (a pid is reused), with a heartbeat while it lives (src/leases.mjs).
+    if (!fs.existsSync(file)) startHeartbeat();
+    this.doc = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { schema: SCHEMA_LEDGER, ...meta, pid: process.pid, proc: procToken, startedAt: new Date().toISOString(), items: [] };
   }
 
   static read(file) { return new Ledger(file); }
@@ -87,6 +91,21 @@ export async function undoAll(ledger, { undoHooks, undoSteps, log = () => {}, de
     }
   }
   return out;
+}
+
+
+/**
+ * Whether a run folder belongs to a command still running (another aft process, now): its run.json says "running"
+ * (or "staging") and the process that wrote its ledger is alive. Its data is in use, so nobody else undoes it. A
+ * crashed run says "running" but its process is gone; a finished one doesn't say "running" (a reused pid can't fool it).
+ */
+export function runInUse(dir, ledgerDoc) {
+  if (ledgerDoc?.pid === process.pid) return false;
+  let info = null;
+  try { info = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')); } catch {}
+  if (!info || !['running', 'staging'].includes(info.status)) return false; // every run writes run.json before its ledger
+  const pid = ledgerDoc?.pid ?? info?.pid;
+  return procAlive({ pid, proc: ledgerDoc?.pid ? ledgerDoc.proc : info?.proc });
 }
 
 /** Ledgers under an out folder (out/<name>/<run>/ledger.json) that still have something to undo. */

@@ -19,6 +19,8 @@ export const CLASSES = {
                  next: 'triage/login-failure.png; credentials env vars; aft login <tour> (or --manual for SSO)' },
   tooling:     { exit: 7,   label: 'TOOLING', why: 'a local tool failed (ffmpeg, the speech voice, the browser, or the disk)',
                  next: 'aft doctor; the message above; free disk space and folder permissions' },
+  busy:        { exit: 8,   label: 'BUSY', why: 'another aft process holds what this command needs (the app\'s data, a login being renewed) and it was not to wait (--no-wait, or a wait limit ran out)',
+                 next: 'aft queue (who holds what); run it again later, without --no-wait to wait its turn, or submit it: aft submit <command> ...' },
   interrupted: { exit: 130, label: 'INTERRUPTED', why: 'the run was stopped (Ctrl+C or a kill signal) before it finished',
                  next: 'the partial report and trace; run again' },
 };

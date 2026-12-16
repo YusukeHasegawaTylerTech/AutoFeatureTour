@@ -8,6 +8,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { chromium } from 'playwright';
 import { Failure } from './failures.mjs';
+import { loginKey, withLease } from './leases.mjs';
 import { plainActor, runSteps } from './steps.mjs';
 import { log } from './util.mjs';
 import { Workarounds } from './workarounds.mjs';
@@ -19,8 +20,22 @@ export function authFile(toolRoot, target, role = 'default') {
   return path.join(toolRoot, 'auth', target, `${role}.json`);
 }
 
-/** Logs in and saves storageState to file. Returns file. */
-export async function saveLogin({ baseUrl, steps, file, manual = false, viewport, timeouts, ready, ignoreHTTPSErrors, failureShot, signedIn, workarounds }) {
+/**
+ * Logs in and saves storageState to file. Returns file. One sign-in per saved login at a time, across aft processes
+ * (a login lease, src/leases.mjs). unlessSavedSince (ms): another run saved this login after that moment, while
+ * this one waited its turn, so use that one instead of signing in again (an app may end the older session of the
+ * same account).
+ */
+export async function saveLogin(opts) {
+  const { file, unlessSavedSince } = opts;
+  return withLease([{ key: loginKey(file), mode: 'exclusive' }], { what: `sign-in (${path.basename(path.dirname(file))}/${path.basename(file, '.json')})`, log }, async () => {
+    const at = fs.existsSync(file) ? fs.statSync(file).mtimeMs : 0;
+    if (unlessSavedSince && at > unlessSavedSince) { log(`saved login: ${file} (signed in by another run just now)`); return file; }
+    return signInAndSave(opts);
+  });
+}
+
+async function signInAndSave({ baseUrl, steps, file, manual = false, viewport, timeouts, ready, ignoreHTTPSErrors, failureShot, signedIn, workarounds }) {
   if (!manual && !steps?.length) throw new Error('No login steps in the tour; add "login": { "steps": [...] } or use --manual');
   const browser = await chromium.launch({ headless: !manual });
   try {
@@ -44,7 +59,10 @@ export async function saveLogin({ baseUrl, steps, file, manual = false, viewport
       }
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    await context.storageState({ path: file });
+    // Written beside it and renamed over it: a run starting now reads the old login or the new one, never half of one.
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(await context.storageState(), null, 2));
+    fs.renameSync(tmp, file);
     log(`saved login: ${file}`);
     return file;
   } finally {

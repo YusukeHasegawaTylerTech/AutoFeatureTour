@@ -318,7 +318,12 @@ const launch1 = obj('A service the run starts when nothing answers at healthUrl 
   timeoutSeconds: num('How long to wait for it (default 120).'), stop: bool('false: leave it running after the run (slow-starting services).'),
 });
 const attach1 = obj('A service the environment expects to be running; a run never starts it, and if it is down the run is UNREACHABLE.', { name: str('Label.'), healthUrl: str('Default baseUrl.'), anyStatus: bool('Any HTTP status counts as up.') });
+const concurrency = obj('How aft runs at the same time share this app (leases, src/leases.mjs; aft queue shows who holds what). The environment\'s keys win over the platform\'s.', {
+  data: { enum: ['exclusive', 'tagged', 'shared'], description: 'Runs, validates and stages that use the app\'s data at the same time: "exclusive" (default; one at a time, the others wait), "tagged" (default on a "shared" environment: at the same time when the tour tags what it creates with {run.tag}, else one at a time), "shared" (always at the same time: the tours never touch the same records). aft reset always waits for all of them.' },
+  maxRuns: { type: 'integer', minimum: 1, description: 'At most this many runs at once in this environment, whatever "data" allows (a small test server).' },
+});
 const environment = obj('One deployment of the app.', {
+  concurrency,
   comment: str('A note for people.'), baseUrl: str('Root URL of the app in this environment.'), data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' },
   launch: { description: 'Start the app if it isn\'t running: one service or a list.', anyOf: [launch1, { type: 'array', items: launch1 }] },
   attach: { description: 'Attach-only: these must already be running.', type: 'array', items: attach1 },
@@ -430,7 +435,7 @@ export const SCHEMAS = {
     properties: { ...$schemaProp, comment: str('A note for people.'), ready, errors, appErrors, ignore: appErrors.properties.ignore, mask, pronounce, viewport, slides: slideStyle, voice: str('The default narrator for the tours of this platform (aft voices lists them).'), rate: num('Default speaking rate, -10 to 10.', { minimum: -10, maximum: 10 }),
       ignoreHTTPSErrors: bool('Accept self-signed certificates.'), startPath: str('Where sessions and discovery start (default /).'),
       discover: obj('Discovery hints.', { paths: { type: 'array', items: { type: 'string' }, description: 'Extra paths to crawl.' } }),
-      timeouts, retries: num('Retries for actions that time out (default 1).'), trace: bool('false: no trace.zip.'), video, workarounds, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
+      concurrency, timeouts, retries: num('Retries for actions that time out (default 1).'), trace: bool('false: no trace.zip.'), video, workarounds, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
   }),
   environments: file('environments', 'AutoFeatureTour environments (platforms/<name>/environments.json)', 'Where the app runs: one entry per environment, plus "default".', {
     type: 'object', properties: { ...$schemaProp, default: str('The environment used when none is given.') },

@@ -157,7 +157,9 @@ export class Session {
 
   async stop() {
     await this.tour?.close().catch(() => {});
-    for (const p of this.services?.procs ?? []) stopProcess(p);
+    // Services this session started stop now, unless a run is using them (then the last one to let go stops them).
+    if (this.services?.release) this.services.release();
+    else for (const p of this.services?.procs ?? []) stopProcess(p);
     return { stopped: true, servicesStopped: (this.services?.services ?? []).filter(s => s.stops).map(s => s.name) };
   }
 }

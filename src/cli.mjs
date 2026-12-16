@@ -33,9 +33,12 @@
 //                                                    finish the undo of runs that left data behind (crash, Ctrl+C, failed teardown);
 //                                                    no run, --all, --platform or --tag: only lists them
 //   aft reset    --platform <name> [--target <env>]  the environment's "reset" hooks (never a shared one); --reset on run/validate
-//   aft batch    <tour.json | folder | glob>... [--target <env>] [--reset] [--validate-only] [--stop-on-fail]
+//   aft batch    <tour.json | folder | glob>... [--target <env>] [--reset] [--validate-only] [--stop-on-fail] [--parallel N]
 //                                                    several tours in order, one reset first; each in its own run folder;
-//                                                    out/batch/<run>/batch.json (aft-batch/1) + batch.md; exit: the first failure's
+//                                                    out/batch/<run>/batch.json (aft-batch/1) + batch.md; exit: the first failure's;
+//                                                    --parallel N: up to N at once (tours that can't share data still take turns)
+//   aft leases                                       what every aft process on this machine holds and waits for (data, app, login,
+//                                                    run slots), and the services aft started
 //   aft doctor   [--platform <name>]                  check this machine (+ platforms' requirements.mjs); exit 1 if missing
 //   aft session  start|status|stop [--platform <name>] [--target <env>] [--role <r>] [--session <name>] [--headed]
 //                                                    a warm, signed-in browser for the commands below (stop: only what it started)
@@ -84,9 +87,13 @@
 // script isn't ready: unresolved/empty scenes) · 3 the app wasn't reachable · 4 CRITERION failure (a verify step
 // ran and its check failed) · 5 APP error (its error UI, an HTTP error or exception per the tour's "appErrors", or a
 // page that never loaded, during a step) · 6 LOGIN failure · 7 TOOLING failure (ffmpeg, voice, browser, disk) ·
+// 8 BUSY (another aft process holds what it needs, with --no-wait or past --wait-timeout) ·
 // 130 interrupted (Ctrl+C; the partial report and bundle are still written). A failed run writes no video; it
 // leaves report.json, report.md, triage/, screens/failure.png, trace-failed.zip and recording-failed.webm.
 // --fresh-login: sign in again even if a saved session exists (expired sessions are renewed automatically anyway).
+// Commands at the same time (terminals, checkouts, a script with &): a run waits while another aft process uses the
+// same platform environment's data (unless its "concurrency" policy shares it) or while AFT_MAX_RUNS (default 3) runs
+// are recording on this machine, and a service is stopped only when the last run using it ends. --no-wait: exit 8 (BUSY) instead of waiting; --wait-timeout <s>: wait at most that long.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -114,9 +121,10 @@ import { buildTimeline, earlierPhases, skipLabels, summaryLine as timeSummary, t
 import { parseScript, spokenText } from './script.mjs';
 import { fingerprints, findSource, plan as reusePlan, sourceFingerprints, writeFingerprints } from './reuse.mjs';
 import { runSteps, StepError, StopRun } from './steps.mjs';
-import { Ledger, openLedgers, parseAge } from './ledger.mjs';
+import { Ledger, openLedgers, parseAge, runInUse } from './ledger.mjs';
 import { expandTours, runBatch } from './batch.mjs';
 import { finishUndo, resetEnvironment } from './fixtures.mjs';
+import { leases as currentLeases, procToken, startHeartbeat, withLease } from './leases.mjs';
 import { CLASSES, classify, exitCode, Failure, summaryLine } from './failures.mjs';
 import { criteriaOf, finalize, progress } from './triage.mjs';
 import { review as reviewOf } from './review.mjs';
@@ -127,7 +135,7 @@ import { log, newRunDir, num, parseArgs, run, sleep, videoName } from './util.mj
 const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENGINE = new Set(['_', 'record', 'noRecord', 'out', 'clips', 'voice', 'rate', 'tail', 'noCaptions', 'captions', 'captionStyle', 'captionWords', 'highlight', 'charsPerLine', 'captionLines', 'listVoices', 'speech', 'name',
   'prompt', 'story', 'llm', 'model', 'maxScenes', 'maxPages', 'tour', 'include', 'exclude', 'manual', 'baseUrl', 'script', 'style',
-  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude']);
+  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude', 'noWait', 'waitTimeout', 'parallel']);
 const safeName = s => String(s).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'tour';
 
 /** A spike's write-up in the standard form (src/findings.mjs); `aft scratch --from findings.md` makes the deck from it. */
@@ -333,7 +341,7 @@ function startRun(name, args, command) {
   const base = path.join(path.resolve(process.env.AFT_OUT_DIR ?? path.join(toolRoot, 'out')), safeName(name));
   const dir = args.out ? newRunDir(path.resolve(args.out), { explicit: true }) : newRunDir(base);
   const info = { name: safeName(name), command, args: Object.fromEntries(Object.entries(args).filter(([k]) => k !== '_')), input: args._.slice(1),
-    dir, startedAt: new Date().toISOString(), status: 'running' };
+    dir, pid: process.pid, proc: (startHeartbeat(), procToken), startedAt: new Date().toISOString(), status: 'running' };
   fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(info, null, 2));
   snapshotRunNotes(dir, args);
   log(`run folder: ${dir}`);
@@ -407,7 +415,7 @@ let batchState = null;
 async function onSignal(signal) {
   // A batch: the running tour handles the signal itself; the batch stops after it (a second Ctrl+C quits at once).
   if (batchState && !batchState.stop) { batchState.stop = true; console.error(`\n${signal}: the batch stops after the current tour (press Ctrl+C again to quit at once)`); return; }
-  if (batchState) { batchState.child?.kill(); process.exit(130); }
+  if (batchState) { for (const c of batchState.children?.size ? batchState.children : [batchState.child]) c?.kill(); process.exit(130); }
   if (stopping) { console.error('\nforced exit'); process.exit(130); }
   stopping = true;
   console.error(`\n${signal}: stopping; writing the partial report and bundle (press Ctrl+C again to quit at once)`);
@@ -1429,8 +1437,14 @@ const commands = {
       const file = path.join(dir, 'ledger.json');
       if (!fs.existsSync(file)) throw new UsageError(`${dir} has no ledger.json (only runs of this version record what they set up)`);
       const ledger = Ledger.read(file);
+      if (runInUse(dir, ledger.doc)) throw new Failure('busy', `${dir} is still running (pid ${ledger.doc.pid}): its data is in use; it undoes it itself when it ends`);
       found = ledger.pending({ retryFailed: true }).length ? [{ dir, file, ledger }] : [];
-    } else found = openLedgers(outRoot, { platform: args.platform, env: envOf(args), tag: args.tag, olderThanMs });
+    } else {
+      // Runs still going in another process are using their data: not "left behind".
+      const all = openLedgers(outRoot, { platform: args.platform, env: envOf(args), tag: args.tag, olderThanMs });
+      found = all.filter(f => !runInUse(f.dir, f.ledger.doc));
+      if (found.length < all.length) log(`${all.length - found.length} run(s) still running: left alone`);
+    }
     const pending = found.map(f => ({ run: f.dir, tour: f.ledger.doc.tour, platform: f.ledger.doc.platform ?? null, env: f.ledger.doc.env ?? null, tag: f.ledger.doc.tag ?? null,
       startedAt: f.ledger.doc.startedAt, items: f.ledger.pending({ retryFailed: true }).map(i => ({ name: i.name, kind: i.kind, status: i.status, undo: i.undo.steps ? 'browser steps' : 'hooks' })) }));
     for (const p of pending) console.log(`${p.run}\n${p.items.map(i => `  ${i.status.padEnd(11)} ${i.name} (${i.undo})`).join('\n')}`);
@@ -1459,7 +1473,10 @@ const commands = {
     const files = (() => { try { return expandTours(args._.slice(1)); } catch (e) { throw e.usage ? new UsageError(e.message) : e; } })();
     if (!files.length) throw new UsageError('Usage: aft batch <tour.json | folder | glob>... [--target <env>] [--reset] [--validate-only] [--stop-on-fail]');
     const tours = [];
-    for (const file of files) { const { def } = await loadTour(file, args); tours.push({ file, name: def.name ?? path.basename(file), platform: def.platform, env: envOf(args) ?? def.env }); }
+    for (const file of files) { const { def } = await loadTour(file, args); tours.push({ file, name: def.name ?? path.basename(file), platform: def.platform, env: envOf(args) ?? def.env, claims: def.claims ?? [] }); }
+    // --parallel N: up to N tours at once; tours that would share data they can't share still go one at a time.
+    const parallel = args.parallel === undefined ? 1 : Number(args.parallel);
+    if (!(parallel >= 1)) throw new UsageError(`--parallel takes a number of tours at once (got "${args.parallel}")`);
     let reset = null;
     if (args.reset) {
       const keys = [...new Set(tours.map(t => `${t.platform ?? '(no platform)'} / ${t.env ?? '(default)'}`))];
@@ -1470,9 +1487,10 @@ const commands = {
     const dir = newRunDir(path.join(path.resolve(process.env.AFT_OUT_DIR ?? path.join(toolRoot, 'out')), 'batch'));
     lastRunDir = dir;
     log(`batch folder: ${dir}`);
-    batchState = { stop: false, child: null };
+    batchState = { stop: false, child: null, children: new Set() };
     let doc;
-    try { doc = await runBatch({ tours, args, cliPath: fileURLToPath(import.meta.url), dir, reset, log, state: batchState }); } finally { batchState = null; }
+    try { doc = await runBatch({ tours, args, cliPath: fileURLToPath(import.meta.url), dir, reset, log, state: batchState, parallel, holders: () => currentLeases().holders }); }
+    finally { batchState = null; }
     console.log(fs.readFileSync(path.join(dir, 'batch.md'), 'utf8'));
     if (doc.exitCode) {
       const first = doc.tours.find(t => t.exitCode);
@@ -1483,12 +1501,27 @@ const commands = {
     return doc;
   },
 
+  /** What every aft process on this machine holds and waits for (src/leases.mjs), and the services aft started. */
+  async leases() {
+    const l = currentLeases();
+    console.log(`leases (${l.dir}):${l.holders.length ? '' : ' none'}`);
+    for (const h of l.holders) console.log(`  ${h.waiting ? 'waits for' : 'holds'} ${h.claims.map(c => `${c.key}${c.mode === 'shared' ? ' (shared)' : ''}`).join(', ')}: ${h.what}, pid ${h.pid}${h.run ? `\n        ${h.run}` : ''}`);
+    for (const s of l.services) console.log(`  service ${s.name} (pid ${s.pid}): stops when the last run using it ends`);
+    return l;
+  },
+
   /** An environment's "reset" hooks (local only; never a shared environment). */
   async reset(args) {
     const app = appSettings(args);
     if (!app?.platform) throw new UsageError('Usage: aft reset --platform <name> [--target <env>]');
     const { cfg, vars } = await materialize(app.cfg);
-    return withRun(`${app.platform.name}-reset`, args, 'reset', out => resetEnvironment(cfg, { env: app.env, dir: app.platform.dir, outDir: out, baseUrl: vars.baseUrl, log })
+    // A live stage's data is someone's hand test: a reset would pull it from under them.
+    const staged = listStages(toolRoot).filter(s => s.alive && s.platform === app.platform.name && (s.env ?? app.platform.defaultEnv) === app.env);
+    if (staged.length) throw new Failure('busy', `${staged.map(s => s.name).join(', ')} ${staged.length > 1 ? 'are' : 'is'} live on ${app.platform.name}/${app.env ?? 'default'}: end ${staged.length > 1 ? 'them' : 'it'} first (aft stage end <name>), then reset`);
+    // The whole environment's data: every run on it finishes first, and none starts until the reset is done.
+    const claims = [{ key: `data:${app.platform.name}/${app.env ?? 'default'}`, mode: 'exclusive' }];
+    return withRun(`${app.platform.name}-reset`, args, 'reset', out => withLease(claims, { what: 'aft reset', run: out, log },
+      () => resetEnvironment(cfg, { env: app.env, dir: app.platform.dir, outDir: out, baseUrl: vars.baseUrl, log }))
       .catch(e => { throw e.failure === 'error' ? new UsageError(e.message) : e; }));
   },
 
@@ -1912,6 +1945,13 @@ async function main() {
   loadDotEnv();
   const args = parseArgs(process.argv.slice(2));
   if (args.json) { json = true; console.log = (...a) => console.error(...a); }
+  // Leases (src/leases.mjs): --no-wait fails BUSY (exit 8) instead of waiting for another aft process; --wait-timeout
+  // <s> waits at most that long. Environment variables, so child processes (a stage, a batch's tours) do the same.
+  if (args.noWait) process.env.AFT_NO_WAIT = '1';
+  if (args.waitTimeout !== undefined) {
+    if (!(Number(args.waitTimeout) > 0)) throw new UsageError(`--wait-timeout takes seconds (got "${args.waitTimeout}")`);
+    process.env.AFT_LEASE_TIMEOUT = String(args.waitTimeout);
+  }
   gitBashCheck(process.argv.slice(2));
   if (args.listVoices) { console.log((await listVoices()).join('\n')); return; }
   if (args.version) { console.log(JSON.parse(fs.readFileSync(path.join(toolRoot, 'package.json'), 'utf8')).version); return; }
