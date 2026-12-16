@@ -12,7 +12,7 @@
   },
   "scripts": {
     "tour": "node src/cli.mjs",
-    "test": "node --test",
+    "test": "node --test --import ./test/setup.mjs",
     "schemas": "node src/schema-defs.mjs --write",
     "ui": "node ui/server.mjs",
     "start": "node start.mjs"

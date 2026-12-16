@@ -5,6 +5,8 @@ auth/
 .env.*
 *.webm
 .sessions/
+# Leases between aft processes running at the same time (src/leases.mjs)
+.locks/
 
 # Local model files (whisper, VAD, detection); large, downloaded separately
 models/

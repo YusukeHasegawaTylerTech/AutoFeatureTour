@@ -92,6 +92,8 @@ export function platformConfig(p, { env, role, platformRulesOnly = false } = {})
   const { ignore, ...base } = p.platform;
   const cfg = { ...base, ...e, timeouts: { ...base.timeouts, ...e?.timeouts } };
   // Data (credentials, ids): the platform's, then the environment's; a fixture's merges over it in the tour.
+  // How runs at the same time share it (src/leases.mjs): the environment's keys over the platform's.
+  if (base.concurrency || e?.concurrency) cfg.concurrency = { ...base.concurrency, ...e?.concurrency };
   cfg.data = { ...base.data, ...e?.data };
   if (!Object.keys(cfg.data).length) delete cfg.data;
   // Commands in the platform run from the platform's folder, wherever the tour file is.

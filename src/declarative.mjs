@@ -46,7 +46,8 @@ import { authFile, saveLogin } from './auth.mjs';
 import { assertValid } from './schema.mjs';
 import { checkTour, expandSceneSteps, expandSteps, fixtureItems, loadFixtures, loadMocks, loadPlatform, PlatformError, platformAuthFile, platformConfig } from './platform.mjs';
 import { Workarounds, workaroundProblems } from './workarounds.mjs';
-import { probe, startProcess, stopProcess, waitForHttp } from './recorder.mjs';
+import { probe, startProcess, waitForHttp } from './recorder.mjs';
+import { acquire, appKey, dataClaims, leases, loginKey, registerService, slotClaims, withLease } from './leases.mjs';
 import { Failure } from './failures.mjs';
 import { fillArtifacts, runSteps, settle, StopRun } from './steps.mjs';
 import { freePort } from './util.mjs';
@@ -266,7 +267,12 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
   for (const [i, s] of raw.scenes.entries()) if (s.slide?.image) {
     try { slideImage(s.slide.image, dir); } catch (e) { throw new ConfigError(`${file}: scenes[${i}].slide: ${e.message}`); }
   }
+  // What a run of it holds while it runs, so runs at the same time don't break each other (src/leases.mjs).
+  // A deck of slides never touches an app: nothing to hold.
+  const claims = needsBrowser(cfg0.scenes) ? runClaims(cfg0, { platform: composed.platform?.name, env: composed.env, untagged: createsUntagged(cfg0) }) : [];
   return {
+    /** The data leases a run takes: [{ key, mode, limit? }] (the queue schedules by them too). */
+    claims,
     name: raw.name,
     platform: composed.platform?.name,
     env: composed.env,
@@ -310,7 +316,13 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
       const t = ctx.tour;
       t.artifacts = [];
       t.secrets = ctx.secrets;
-      let services = { procs: [] };
+      let services = { procs: [], release() {} };
+      const otherServices = [];
+      // The app's data (src/leases.mjs): another aft process on the same platform environment waits until this run is
+      // done with it, unless the platform's concurrency policy lets them share it. A stage holds it while it stages.
+      // A browser run also takes one of the machine's run slots (AFT_MAX_RUNS), so many at once don't starve each other.
+      const dataLease = await acquire([...claims, ...(needsBrowser(cfg0.scenes) ? slotClaims() : [])], { run: ctx.outDir, log });
+      ctx.releaseLeases = () => { dataLease.release(); if (!stage) { services.release(); otherServices.forEach(s => s.release()); } };
       // Everything set up is written to ledger.json before it runs, so a crash leaves a record for `aft cleanup`.
       const ledger = new Ledger(path.join(ctx.outDir, 'ledger.json'), { tour: raw.name, tourFile: path.resolve(file), tourDir: dir, platform: composed.platform?.name ?? null,
         env: composed.env ?? null, role: cfg.login?.role ?? null, baseUrl: vars.baseUrl, tag, ...(ctx.dryRun ? { dryRun: true } : {}), ...(stage ? { stage: { live: true } } : {}) });
@@ -357,6 +369,7 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
         for (const [name, o] of Object.entries(cfg0.others ?? {})) {
           const { cfg: oc, vars: ov } = await materialize(o.cfg, { tag });
           const os = await startServices(oc, ov, { outDir: ctx.outDir, log: m => log(`${name}: ${m}`), dir: o.p.dir });
+          otherServices.push(os);
           services.procs.push(...os.procs);
           const ol = makeLogin(oc, o.cfg, { authFile: o.authFile }, { outDir: ctx.outDir, log: m => log(`${name}: ${m}`), options: { ...ctx.options, env: o.env }, baseUrl: ov.baseUrl });
           await ol.beforeStart();
@@ -443,12 +456,17 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
         }
         if (!stage) await t.finish({ baseUrl: vars.baseUrl }); // a stage keeps its page open for the hand-off
       } finally {
-        if (stage) ctx.live = { ...ctx.live, services, ledger }; // a stage: nothing undone or stopped yet (ctx.undo, at `stage end`)
-        else {
+        if (stage) {
+          // A stage: nothing undone or stopped yet (ctx.undo, at `stage end`); its services stay held until then.
+          const all = [services, ...otherServices];
+          ctx.live = { ...ctx.live, services: { ...services, release: () => all.forEach(s => s.release()) }, ledger };
+          dataLease.release();
+        } else {
           // Hook undo, newest first, only what ran. Browser steps left pending (the browser was gone) wait for aft cleanup.
           const r = await undoAll(ledger, { undoHooks, log }).catch(e => { log(`teardown failed: ${e.message}`); return null; });
           if (r?.failed) log(`${r.failed} undo step(s) failed: data left behind (see ledger.json; aft cleanup ${ctx.outDir})`);
-          for (const p of services.procs) stopProcess(p);
+          // Services: stopped now if this run started them and nobody else uses them, else by the last one that does.
+          ctx.releaseLeases();
           await ctx.closePages?.(); // a stage keeps serving its pages until the process ends
         }
         ctx.fixtures = ledger.summary();
@@ -473,36 +491,61 @@ export const secretsOf = cfg => [...(cfg.login?.steps ?? []), ...(cfg.scenes ?? 
 
 /**
  * attach: environments a run never starts (down = UNREACHABLE). launch: used as is when already answering (never
- * stopped), else started and waited for. Returns { procs } to stop (those started without "stop": false) and
- * "services": what was found or started, for session status.
+ * stopped), else started and waited for. Returns "services" (what was found or started, for session status) and
+ * release(): lets go of the services. Each service is held by an app lease (src/leases.mjs) while in use; one this
+ * process started (without "stop": false) stops when the last holder lets go, which may be another run using it
+ * now, or a process that has crashed. Probe-and-launch is done under a short lease, so two runs never both start it.
  */
 export async function startServices(cfg, vars, { outDir, log, dir }) {
-  const procs = [], services = [];
-  for (const a of [cfg.attach ?? []].flat()) {
-    const health = a.healthUrl ?? vars.baseUrl;
-    if (!(await probe(health, { any: a.anyStatus }))) throw new Failure('unreachable', `${a.name ?? 'app'} isn't running at ${health}; this environment is attach-only, so start it yourself`);
-    log(`${a.name ?? 'app'}: running at ${health}`);
-    services.push({ name: a.name ?? 'app', health, started: false });
-  }
-  for (const [n, l] of [cfg.launch ?? []].flat().entries()) {
-    const health = l.healthUrl ?? vars.baseUrl;
-    const label = l.name ?? (n ? `service ${n + 1}` : 'app');
-    if (await probe(health, { any: l.anyStatus })) {
-      log(`${label}: already running at ${health}; using it (it won't be stopped)`);
-      services.push({ name: label, health, started: false });
-      continue;
+  const services = [], held = [];
+  const out = { services, procs: [], release: () => { for (const l of held.splice(0)) l.release(); } };
+  const hold = async health => held.push(await acquire([{ key: appKey(health), mode: 'shared' }], { run: outDir, log }));
+  try {
+    for (const a of [cfg.attach ?? []].flat()) {
+      const health = a.healthUrl ?? vars.baseUrl;
+      if (!(await probe(health, { any: a.anyStatus }))) throw new Failure('unreachable', `${a.name ?? 'app'} isn't running at ${health}; this environment is attach-only, so start it yourself`);
+      await hold(health);
+      log(`${a.name ?? 'app'}: running at ${health}`);
+      services.push({ name: a.name ?? 'app', health, started: false });
     }
-    if (!l.command) throw new Error(`${label} didn't come up: nothing answers at ${health} and the tour has no launch command for it`);
-    const logFile = path.join(outDir, `${label.replace(/[^A-Za-z0-9_-]+/g, '-')}.log`);
-    log(`${label}: starting (${l.command}); log: ${logFile}`);
-    const proc = startProcess(l.command, [], { shell: true, cwd: path.resolve(dir, l.cwd ?? '.'), env: l.env, logFile, detach: l.stop === false });
-    if (l.stop !== false) procs.push(proc);
-    await waitForHttp(health, { ms: (l.timeoutSeconds ?? 120) * 1000, any: l.anyStatus, hint: `see ${logFile}`, proc, logFile, label });
-    log(`${label}: up at ${health}${l.stop === false ? ' (left running afterwards)' : ''}`);
-    services.push({ name: label, health, started: true, pid: proc.pid, stops: l.stop !== false, log: logFile });
-  }
-  return { procs, services };
+    for (const [n, l] of [cfg.launch ?? []].flat().entries()) {
+      const health = l.healthUrl ?? vars.baseUrl;
+      const label = l.name ?? (n ? `service ${n + 1}` : 'app');
+      await hold(health);
+      await withLease([{ key: `start:${appKey(health).slice(4)}`, mode: 'exclusive' }], { run: outDir, log }, async () => {
+        if (await probe(health, { any: l.anyStatus })) {
+          const ours = leases().services.some(s => s.key === appKey(health));
+          log(`${label}: already running at ${health}; using it${ours ? ' (started by another aft run: stopped when the last one using it ends)' : " (it won't be stopped)"}`);
+          services.push({ name: label, health, started: false });
+          return;
+        }
+        if (!l.command) throw new Error(`${label} didn't come up: nothing answers at ${health} and the tour has no launch command for it`);
+        const logFile = path.join(outDir, `${label.replace(/[^A-Za-z0-9_-]+/g, '-')}.log`);
+        log(`${label}: starting (${l.command}); log: ${logFile}`);
+        // Output straight to the log (no pipes back to this process), so it outlives this run while another uses it.
+        const proc = startProcess(l.command, [], { shell: true, cwd: path.resolve(dir, l.cwd ?? '.'), env: l.env, logFile, detach: l.stop === false, toFile: true });
+        if (l.stop !== false) { out.procs.push(proc); registerService(appKey(health), { pid: proc.pid, name: label, log: logFile }); }
+        await waitForHttp(health, { ms: (l.timeoutSeconds ?? 120) * 1000, any: l.anyStatus, hint: `see ${logFile}`, proc, logFile, label });
+        log(`${label}: up at ${health}${l.stop === false ? ' (left running afterwards)' : ''}`);
+        services.push({ name: label, health, started: true, pid: proc.pid, stops: l.stop !== false, log: logFile });
+      });
+    }
+  } catch (e) { out.release(); throw e; }
+  return out;
 }
+
+/**
+ * The leases a run of this tour takes on the app's data (src/leases.mjs), for the tour's platform and each other one
+ * it visits: exclusive, unless the platform's concurrency policy lets runs share (see policyOf). untagged: the tour
+ * creates data without {run.tag} on a shared environment, so it never shares under "tagged".
+ */
+export function runClaims(cfg0, { platform, env, untagged }) {
+  return [...dataClaims({ platform, env, cfg: cfg0, untagged }),
+    ...Object.entries(cfg0.others ?? {}).flatMap(([name, o]) => dataClaims({ platform: name, env: o.env ?? o.p?.defaultEnv, cfg: o.cfg, untagged }))];
+}
+
+/** The tour creates data without {run.tag} (the checks a shared environment warns about, whatever the environment). */
+export const createsUntagged = cfg0 => !!sharedWarnings({ ...cfg0, shared: true }).length;
 
 /**
  * What login steps need and don't have: an {env:NAME} that is empty, a {data.x} that no platform, environment or
@@ -602,12 +645,14 @@ export function makeLogin(cfg, cfg0, composed, { outDir, log, options = {}, base
   const cannot = () => (!cfg.login?.steps?.length ? `there are no login steps: run aft login --platform <name> --manual (or aft login <tour.json> --manual)${options.env ? ` --target ${options.env}` : ''}`
     : `credentials missing: ${missingCreds.join(', ')}`);
   let fresh = false;
-  const signIn = async why => {
+  // When this run last took the saved login as it was: a newer one is another run's renewal, used instead of signing in.
+  let readAt = Date.now();
+  const signIn = async (why, since = Date.now()) => {
     if (!canLogin) throw new Failure('login', `${why}, and the tour can't sign in by itself: ${cannot()}`);
     // In a separate browser that is neither recorded nor traced, so credentials never reach the run's files.
     log(`${why}: signing in (separate browser, not recorded)`);
     await saveLogin({ baseUrl: baseUrl + '/', steps: cfg.login.steps, file: state, viewport: cfg.viewport, timeouts: cfg.timeouts, ready: cfg.ready, workarounds: cfg.workarounds,
-      ignoreHTTPSErrors: cfg.ignoreHTTPSErrors, failureShot: path.join(outDir, 'login-failure.png'), signedIn: cfg.login.signedIn });
+      ignoreHTTPSErrors: cfg.ignoreHTTPSErrors, failureShot: path.join(outDir, 'login-failure.png'), signedIn: cfg.login.signedIn, unlessSavedSince: since });
     fresh = true;
   };
   return {
@@ -620,6 +665,7 @@ export function makeLogin(cfg, cfg0, composed, { outDir, log, options = {}, base
       const age = fs.existsSync(state) ? (Date.now() - fs.statSync(state).mtimeMs) / 60000 : null;
       const why = age === null ? 'no saved login' : options.freshLogin ? '--fresh-login' : cfg.login.maxAgeMinutes && age > cfg.login.maxAgeMinutes ? `saved login is ${Math.round(age)} min old (maxAgeMinutes ${cfg.login.maxAgeMinutes})` : null;
       if (why) await signIn(why);
+      readAt = Date.now();
     },
     async ensure(t, startOpts, firstUrl) {
       const startAt = baseUrl + '/' + String(cfg.login?.checkPath ?? cfg.startPath ?? firstUrl ?? '').replace(/^\//, '');
@@ -631,7 +677,8 @@ export function makeLogin(cfg, cfg0, composed, { outDir, log, options = {}, base
       };
       if (await signedIn()) return;
       if (fresh) throw new Failure('login', `signed in, but ${cfg.login.signedIn} isn't on ${t.page.url()}: check login.signedIn / login.checkPath`);
-      await signIn('saved login expired');
+      await signIn('saved login expired', readAt);
+      readAt = Date.now();
       if (t.filmed) {
         // Another platform's first scene, after the tour's own were filmed: a new context would discard their video,
         // so the renewed session goes into this one (and a new document drops the old one held in memory).

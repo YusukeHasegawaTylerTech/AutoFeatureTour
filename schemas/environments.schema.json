@@ -18,6 +18,26 @@
     "type": "object",
     "description": "One deployment of the app.",
     "properties": {
+      "concurrency": {
+        "type": "object",
+        "description": "How aft runs at the same time share this app (leases, src/leases.mjs; aft queue shows who holds what). The environment's keys win over the platform's.",
+        "properties": {
+          "data": {
+            "enum": [
+              "exclusive",
+              "tagged",
+              "shared"
+            ],
+            "description": "Runs, validates and stages that use the app's data at the same time: \"exclusive\" (default; one at a time, the others wait), \"tagged\" (default on a \"shared\" environment: at the same time when the tour tags what it creates with {run.tag}, else one at a time), \"shared\" (always at the same time: the tours never touch the same records). aft reset always waits for all of them."
+          },
+          "maxRuns": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "At most this many runs at once in this environment, whatever \"data\" allows (a small test server)."
+          }
+        },
+        "additionalProperties": false
+      },
       "comment": {
         "type": "string",
         "description": "A note for people."

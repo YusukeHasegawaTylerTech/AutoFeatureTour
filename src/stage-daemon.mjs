@@ -17,6 +17,7 @@ import { stopProcess, Tour } from './recorder.mjs';
 import { Session } from './session.mjs';
 import { StopRun } from './steps.mjs';
 import { finalize } from './triage.mjs';
+import { acquire } from './leases.mjs';
 import { describePoint, markRun, rangeFor } from './stage.mjs';
 import { log, run } from './util.mjs';
 
@@ -46,7 +47,10 @@ async function end({ keep = false } = {}) {
   let undo = null;
   if (!keep) {
     log('ending the stage: undoing what it set up, newest first');
+    // Undoing changes the app's data like a run does: its turn on the data lease first (src/leases.mjs).
+    const lease = await acquire(def?.claims ?? [], { run: outDir, log }).catch(e => { log(`undo without the data lease: ${e.message}`); return null; });
     await ctx?.undo?.().catch(e => log(`undo failed: ${e.message}`));
+    lease?.release();
     const items = ctx?.ledger?.doc.items ?? [];
     undo = { undone: items.filter(i => i.status === 'undone').length, failed: items.filter(i => i.status === 'undo-failed').map(i => ({ name: i.name, error: i.undoError })),
       left: items.filter(i => i.undo && ['pending', 'done'].includes(i.status)).length };
@@ -55,7 +59,10 @@ async function end({ keep = false } = {}) {
   await handoff?.context.close().catch(() => {});
   await t?.close().catch(() => {});
   const stopped = [];
-  for (const p of live.services?.procs ?? []) { stopProcess(p); stopped.push(p.pid); }
+  // Services it started stop now, unless another run is using them (then the last one to let go stops them).
+  for (const p of live.services?.procs ?? []) stopped.push(p.pid);
+  if (live.services?.release) live.services.release();
+  else for (const p of live.services?.procs ?? []) stopProcess(p);
   markRun(outDir, 'ended', { kept: keep, ...(undo ? { undo } : {}) });
   fs.rmSync(stateFile, { force: true });
   setTimeout(() => { server?.close(); process.exit(0); }, 200);
