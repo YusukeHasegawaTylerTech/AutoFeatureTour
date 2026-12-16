@@ -69,7 +69,8 @@
 // --captions file|soft|burn|off, --caption-style classic|bold|outline|box, --highlight [word|karaoke|box|off],
 // --chars-per-line N, --caption-lines N, --caption-words N (see "video.captions"),
 // --on-error fail|skip, --allow-draft (record a script that still has unresolved/empty scenes), --no-trim (keep long
-// waits in the video; see "video" in the tour/platform).
+// waits in the video; see "video" in the tour/platform), --timeline [top|bottom] / --no-timeline [--timeline-include
+// generate,validate,setup,run,render] (a bar of machine time against video time along an edge; timeline.json always).
 // Hand triage: --headed --pause (stop at the failure with the Playwright inspector), --until-step N / --from-step N
 // (scene steps counted across the tour; steps before --from-step run fast and unpaced), --zip (triage.zip).
 // Iterating on later scenes of a tour that creates data: aft run --from-stage [<name>] [--from-scene N] records only
@@ -109,6 +110,7 @@ import { applyAnswers, decideProposal, finish, newConversation, openQuestions, p
 import { Tour } from './recorder.mjs';
 import { burnCaptions, concat, cutClips, duration, embedCaptions, muxScene, requireFfmpeg, trimPlan } from './render.mjs';
 import { captionSettings, timeWords, videoCues, writeAss, writeVtt } from './captions.mjs';
+import { buildTimeline, earlierPhases, skipLabels, summaryLine as timeSummary, timelineSettings, writeTimelineAss } from './timeline.mjs';
 import { parseScript, spokenText } from './script.mjs';
 import { fingerprints, findSource, plan as reusePlan, sourceFingerprints, writeFingerprints } from './reuse.mjs';
 import { runSteps, StepError, StopRun } from './steps.mjs';
@@ -125,7 +127,7 @@ import { log, newRunDir, num, parseArgs, run, sleep, videoName } from './util.mj
 const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENGINE = new Set(['_', 'record', 'noRecord', 'out', 'clips', 'voice', 'rate', 'tail', 'noCaptions', 'captions', 'captionStyle', 'captionWords', 'highlight', 'charsPerLine', 'captionLines', 'listVoices', 'speech', 'name',
   'prompt', 'story', 'llm', 'model', 'maxScenes', 'maxPages', 'tour', 'include', 'exclude', 'manual', 'baseUrl', 'script', 'style',
-  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper']);
+  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude']);
 const safeName = s => String(s).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'tour';
 
 /** A spike's write-up in the standard form (src/findings.mjs); `aft scratch --from findings.md` makes the deck from it. */
@@ -755,6 +757,10 @@ async function render(def, tourDir, outDir, args) {
   // Checked before anything is spoken or recorded, so a bad value fails at once.
   let cap;
   try { cap = captionSettings(def.video, args); } catch (e) { throw new UsageError(e.message); }
+  let tls;
+  try { tls = timelineSettings(def.video, args); } catch (e) { throw new UsageError(e.message); }
+  // The machine's clock for timeline.json: from the run's start (run.json) through each phase of this render.
+  const clockAt = { start: (() => { try { return Date.parse(JSON.parse(fs.readFileSync(path.join(outDir, 'run.json'), 'utf8')).startedAt) || Date.now(); } catch { return Date.now(); } })() };
   const tail = args.tail !== undefined ? Number(args.tail) : 0.75;
   const provider = args.speech ?? (args.voice === 'silent' ? 'silent' : defaultProvider());
   const carry = args.fromStage ? await carryFromStage(def, args) : null;
@@ -809,6 +815,8 @@ async function render(def, tourDir, outDir, args) {
     const map = trimPlan(t ?? {}, oldTimings.trim ?? { mode: 'off' }).map;
     s.mocked = !!t?.mocked;
     s.notes = (t?.notes ?? []).map(n => ({ text: n.text, at: map(n.at) - t.start }));
+    // The machine time it took is the earlier run's (this run didn't film it).
+    if (t) { s.timing = { ...t, trim: trimPlan(t, oldTimings.trim ?? { mode: 'off' }) }; s.reused = true; }
   };
   // A tour of slides only has nothing to record: no browser, app or login.
   if (args.record && def.needsBrowser === false) log('slides only: nothing to record in a browser');
@@ -831,11 +839,14 @@ async function render(def, tourDir, outDir, args) {
     const issues = def.raw && !args.allowDraft ? scriptIssues(def.raw) : [];
     if (issues.length)
       throw new StepError(`the script isn't ready to record (${issues.length} issue(s)):\n  ${issues.map(i => `${i.scene}: ${i.error}`).join('\n  ')}\nFix tour.json (aft validate shows them too), or pass --allow-draft to record anyway.`);
+    clockAt.recordStart = Date.now();
     const done = await recordWith(def, tourDir, outDir, scenes, args, { carry });
+    clockAt.recordEnd = Date.now();
     if (done.partial) { log(`partial run (${done.partial}): report written, no video rendered`); return { partial: true }; }
     const timingsFile = path.join(outDir, 'timings.json');
     const timingsDoc = JSON.parse(fs.readFileSync(timingsFile, 'utf8'));
     const timings = timingsDoc.scenes;
+    clockAt.recording = { t0: Date.parse(timingsDoc.startedAt), scenes: timings.map(t => ({ id: t.id, start: t.start, end: t.end })) };
     // Long waits (loads, busy indicators, dismissed known issues) are cut or sped up; the narration never is.
     const v = def.video ?? {};
     const trim = args.noTrim ? { mode: 'off' } : { mode: v.trimWaits ?? 'cut', over: Number(v.trimWaitsOver ?? 1.5), speed: Number(v.speed ?? 4), leadIn: Number(v.leadIn ?? 0.3) };
@@ -850,6 +861,7 @@ async function render(def, tourDir, outDir, args) {
     for (const s of filmed) {
       if (reused.has(s.id)) { takeOld(s); continue; }
       const t = timings.find(x => x.id === s.id);
+      if (t) s.timing = t;
       s.mocked = !!t?.mocked;
       s.notes = (t?.notes ?? []).map(n => ({ text: n.text, at: t.trim.map(n.at) - t.start }));
     }
@@ -862,24 +874,39 @@ async function render(def, tourDir, outDir, args) {
     segments.push(seg.file);
     s.length = seg.length;
   }
-  // Burned or embedded captions are a last pass over the joined video.
-  const final = videoName(outDir), joined = cap.mode === 'burn' || cap.mode === 'soft' ? 'joined.mp4' : final;
+  clockAt.finalStart = Date.now();
+  // The timeline (timeline.json; the bar, when asked for): only for a video with recorded browser footage.
+  const timeline = filmed.some(s => s.timing) ? timelineOf({ args, outDir, filmed, clockAt, settings: tls, carry, reuse }) : null;
+  const bar = !!(tls.bar && timeline);
+  if (tls.bar && !timeline) log('timeline: no browser footage in this video, so no bar');
+  if (bar) {
+    const { labels } = writeTimelineAss(timeline, path.join(outDir, 'timeline.ass'), tls);
+    log(`timeline: bar burned in (${tls.include.join(', ')}; ${labels} skip label(s))`);
+  }
+  // Burned captions, the timeline bar and embedded captions are a last pass (or two) over the joined video.
+  const burn = [...(cap.mode === 'burn' ? ['captions.ass'] : []), ...(bar ? ['timeline.ass'] : [])];
+  const final = videoName(outDir), joined = burn.length || cap.mode === 'soft' ? 'joined.mp4' : final;
   let file = await concat(segments, outDir, joined);
+  let vtt = null;
   if (cap.mode !== 'off') {
     // Shown as written, timed as said (pronounce substitutions), from the voice's word times.
     const cues = videoCues(filmed.map(s => ({ id: s.id, length: s.length, mocked: s.mocked, notes: s.notes,
       words: timeWords(spokenText(s.narration), t => spokenText(t, def.pronounce), s.words, s.narrationSeconds) })), cap);
     // Burned in: the .vtt isn't named after the video, or players would show the words twice.
-    const vtt = cap.mode === 'burn' ? 'captions.vtt' : videoName(outDir, 'vtt');
+    vtt = cap.mode === 'burn' ? 'captions.vtt' : videoName(outDir, 'vtt');
     writeVtt(cues, path.join(outDir, vtt));
     if (cap.mode === 'burn') {
       writeAss(cues, path.join(outDir, 'captions.ass'), cap);
       log(`captions: burned in (${cap.preset !== 'classic' ? `${cap.preset}, ` : ''}${cap.maxCharsPerLine} characters × ${cap.maxLines} lines${cap.maxWords ? `, ${cap.maxWords} words` : ''}${cap.highlight !== 'off' ? `, highlight: ${cap.highlight}` : ''})`);
-      await burnCaptions(joined, 'captions.ass', final, outDir);
-    } else if (cap.mode === 'soft') await embedCaptions(joined, vtt, final, outDir);
-    else if (cap.highlight !== 'off') log('captions: highlight only shows when they are burned in (--captions burn)');
-    if (joined !== final) { fs.rmSync(path.join(outDir, joined), { force: true }); file = path.join(outDir, final); }
+    } else if (cap.mode !== 'soft' && cap.highlight !== 'off') log('captions: highlight only shows when they are burned in (--captions burn)');
   }
+  if (burn.length) await burnCaptions(joined, burn, cap.mode === 'soft' ? 'burned.mp4' : final, outDir);
+  if (cap.mode === 'soft') await embedCaptions(burn.length ? 'burned.mp4' : joined, vtt, final, outDir);
+  if (joined !== final) {
+    for (const f of [joined, 'burned.mp4']) fs.rmSync(path.join(outDir, f), { force: true });
+    file = path.join(outDir, final);
+  }
+  if (timeline) writeTimeline(outDir, timeline, tls, { bar, finalSeconds: (Date.now() - clockAt.finalStart) / 1000 });
   const seconds = await duration(file);
   console.log(`Done: ${file}  (${num(seconds)} s)`);
   return { video: file, seconds: +num(seconds) };
@@ -892,6 +919,53 @@ function noteTrim(outDir, trim, trimmed) {
     const r = JSON.parse(fs.readFileSync(rj, 'utf8'));
     fs.writeFileSync(rj, JSON.stringify({ ...r, trimmed: { mode: trim.mode, over: trim.over, scenes: trimmed } }, null, 2));
     fs.appendFileSync(path.join(outDir, 'report.md'), `\n## Video\n\nWaits over ${trim.over}s ${trim.mode === 'speed' ? `sped up ${trim.speed}×` : 'cut'} (--no-trim keeps them):\n\n${trimmed.map(x => `- ${x.scene}: ${x.seconds}s (${x.windows} wait(s))`).join('\n')}\n`);
+  } catch { /* the report is best effort here */ }
+}
+
+/**
+ * The timeline of this render (src/timeline.mjs) from its clock: the script's generation and checks before this run,
+ * narration and slides, the app's setup (until the first filmed scene), the filmed scenes with their cut waits, the
+ * time off camera between them, the cleanup after the last one, and the video's assembly up to the final encode
+ * (which the bar can't include: it is drawn in that encode; timeline.json has it).
+ */
+function timelineOf({ outDir, filmed, clockAt, settings, carry, reuse }) {
+  const sec = (a, b) => (a && b && b > a ? (b - a) / 1000 : 0);
+  let tourFile = null;
+  try { tourFile = JSON.parse(fs.readFileSync(path.join(outDir, 'run.json'), 'utf8')).input?.[0] ?? null; } catch { /* no run.json */ }
+  const rec = clockAt.recording, scenes = rec?.scenes ?? [];
+  const at = x => rec.t0 + x * 1000;
+  const before = [...earlierPhases(tourFile, outDir),
+    { phase: 'render', label: 'voice & slides', seconds: sec(clockAt.start, clockAt.recordStart ?? clockAt.finalStart) },
+    ...(scenes.length ? [{ phase: 'setup', label: 'setup', seconds: sec(clockAt.recordStart, at(scenes[0].start)) }] : [])];
+  const after = [
+    ...(scenes.length ? [{ phase: 'setup', label: 'cleanup', seconds: sec(at(scenes.at(-1).end), clockAt.recordEnd) }] : []),
+    ...(clockAt.recordEnd ? [{ phase: 'render', label: 'video', seconds: sec(clockAt.recordEnd, clockAt.finalStart) }] : [])];
+  // Off camera between two filmed scenes of this recording (off-camera scenes, a renewed sign-in).
+  const gapBefore = id => { const i = scenes.findIndex(x => x.id === id); return i > 0 ? Math.max(0, scenes[i].start - scenes[i - 1].end) : 0; };
+  const tl = buildTimeline({ before, after, settings,
+    scenes: filmed.map(s => ({ id: s.id, title: s.title, length: s.length ?? s.seconds, gap: s.timing ? gapBefore(s.id) : 0, timing: s.timing, reused: !!s.reused })) });
+  const notes = [];
+  if (carry) notes.push(`from stage ${carry.name}: its setup and scenes 1-${carry.fromScene - 1} ran there and aren't counted`);
+  if (reuse) notes.push(`footage of ${reuse.scenes.map(r => r.id).join(', ')} reused from ${path.basename(reuse.dir)}: those scenes' machine time is that run's`);
+  return { ...tl, before, after, notes };
+}
+
+/** timeline.json (schema aft-timeline/1), plus report.json "time" and a "Time" section in report.md. */
+function writeTimeline(outDir, tl, settings, { bar, finalSeconds }) {
+  const doc = { schema: 'aft-timeline/1', summary: timeSummary(tl), video: +tl.video.toFixed(2), machine: +tl.machine.toFixed(2),
+    ratio: tl.ratio ? +tl.ratio.toFixed(2) : null, skipped: +tl.skipped.toFixed(2),
+    phases: Object.fromEntries(Object.entries(tl.phases).map(([k, v]) => [k, +v.toFixed(2)])),
+    finalEncode: +finalSeconds.toFixed(2), bar, include: settings.include, notes: tl.notes,
+    before: tl.before, after: tl.after, labels: skipLabels(tl, { over: settings.labelOver }),
+    segments: tl.segments.map(s => ({ ...s, x: s.x.map(n => +n.toFixed(3)), v: s.v.map(n => +n.toFixed(3)) })) };
+  fs.writeFileSync(path.join(outDir, 'timeline.json'), JSON.stringify(doc, null, 2));
+  log(`time: ${doc.summary} (final encode ${finalSeconds.toFixed(1)} s, not on the bar)`);
+  try {
+    const rj = path.join(outDir, 'report.json');
+    if (!fs.existsSync(rj)) return;
+    const r = JSON.parse(fs.readFileSync(rj, 'utf8'));
+    fs.writeFileSync(rj, JSON.stringify({ ...r, time: { summary: doc.summary, video: doc.video, machine: doc.machine, ratio: doc.ratio, skipped: doc.skipped, phases: doc.phases, finalEncode: doc.finalEncode } }, null, 2));
+    fs.appendFileSync(path.join(outDir, 'report.md'), `\n## Time\n\n${doc.summary}\n\nMeasured machine time (hand edits aren't counted; details in timeline.json).${tl.notes.length ? `\n\n${tl.notes.map(n => `- ${n}`).join('\n')}` : ''}\n`);
   } catch { /* the report is best effort here */ }
 }
 

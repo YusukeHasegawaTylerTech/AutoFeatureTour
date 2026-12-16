@@ -274,6 +274,15 @@ const video = obj('Post-processing of the recording.', {
     margin: num('Distance of burned-in captions from that edge, as a fraction of the picture\'s height (default 0.05).', { minimum: 0, maximum: 0.5 }),
     background: num('Opacity of the box behind burned-in captions, 0 (none) to 1 (default 0.55). Not drawn with an outline.', { minimum: 0, maximum: 1 }),
   }),
+  timeline: { description: 'A thin bar along the top (or bottom) of the video: its length is the machine time it took (generating and checking the script, setup, the filmed scenes, rendering), solid where the video plays in real time, faint where a wait was skipped, amber where a skipped wait was slow; a playhead jumps across each skip with a short "skipped 0:18". true turns it on. timeline.json is written either way. --timeline / --no-timeline and --timeline-include for one run. Presentation only: never makes --reuse record again.',
+    anyOf: [{ type: 'boolean' }, obj('The timeline bar.', {
+      bar: { type: 'boolean', description: 'Draw the bar (default false).' },
+      include: { type: 'array', items: { enum: ['generate', 'validate', 'setup', 'run', 'render'] }, description: 'What the bar counts (default all): generate (the run that wrote the script), validate (checks of it since its last video), setup (the app, sign-in and test data before the first scene, cleanup after the last), run (the filmed scenes and the time off camera between them; always on), render (narration, slides, assembling the video).' },
+      slowOver: num('A skipped wait after a page load, waitFor or waitForResponse longer than this many seconds is drawn amber (default 3).', { minimum: 0 }),
+      labelOver: num('Skips shorter than this many seconds get no "skipped" label (default 2).', { minimum: 0 }),
+      height: num('Bar height in pixels on the 1080p picture (default 6).', { minimum: 2, maximum: 40 }),
+      position: { enum: ['top', 'bottom'], description: 'Which edge the bar runs along (default top: players draw their controls over the bottom, where the captions are too). --timeline bottom for one run.' },
+    })] },
 });
 const workaround = obj('A known app or environment issue: what it looks like, what to do about it, how to report it. Tours never mention it; when the issue is absent nothing happens.', {
   name: str('Unique name; reports say "known issue <name>". An environment rule with the same name refines the platform\'s.'),

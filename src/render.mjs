@@ -141,11 +141,12 @@ export async function concat(segments, outDir, name = 'tour.mp4') {
 }
 
 /**
- * Draws an .ass subtitle file (src/captions.mjs writeAss) into the video: input and ass are file names in cwd (a
- * relative name keeps Windows drive colons out of the filter). The audio is copied.
+ * Draws .ass subtitle files (the captions, src/captions.mjs writeAss; the timeline bar, src/timeline.mjs) into the
+ * video in one pass: input and the ass names are file names in cwd (a relative name keeps Windows drive colons out of
+ * the filter); ass may be a list, drawn in order. The audio is copied.
  */
 export async function burnCaptions(input, ass, output, cwd) {
-  await run('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', `subtitles=${ass}`, '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
+  await run('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', [ass].flat().map(a => `subtitles=${a}`).join(','), '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
     '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', output], { cwd });
 }
 

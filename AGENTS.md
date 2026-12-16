@@ -52,6 +52,7 @@ aft run      my.tour.json --reuse                               # footage of unc
 aft run      my.tour.json --speech silent                        # headless/CI: silent audio, captions carry the narration
 aft run      my.tour.json --voice zira --rate 1                  # another narrator for this run; aft voices lists them
 aft run      my.tour.json --captions burn --highlight            # captions drawn into the video, the spoken word highlighted (see Captions)
+aft run      my.tour.json --timeline                            # a thin bar of machine time vs video time along the top (see Timeline)
 aft all      --story story.md --platform todomvc --llm claude                # story → script → dry run → video
 aft batch    platforms/todomvc/tours/ --reset --speech silent                # several tours in order, one reset first
 aft ui                                                                       # the local web UI (ui/README.md); Ctrl+C stops it
@@ -62,7 +63,7 @@ Add `--json` to any command for one JSON result on stdout (see "Agent primitives
 "When a run fails"). Nothing prompts unless you ask (`login --manual`, `--headed --pause`).
 
 Run folder contents: `tour_<name>-<run id>.mp4` (the video, named after the run folder, e.g. `tour_TODO-202-clear-completed-20261110-115734-qqsn.mp4`, so a copy still says which run made it; runs made before have `tour.mp4`), `tour_<name>-<run id>.vtt` (captions, same name), `recording.webm` (raw browser recording),
-`clips/` (per scene), `scene-NN.wav` (narration), `timings.json` (scene windows in the recording), `screens/`
+`clips/` (per scene), `scene-NN.wav` (narration), `timings.json` (scene windows in the recording), `timeline.json` (machine time against video time; see Timeline), `screens/`
 (a still per scene, discovery pages), `trace.zip` (Playwright trace), `tour.json` / `script.md` (generated
 scripts), `validation.md`, `notes.md` (the platform's notes as they were when the run started, if it has any), `discovery.json`, `run.json` (command, args, status; a dry run with blocking steps is `failed`), `ledger.json` (what was set up and
 undone), `artifacts.json` + `artifacts/` (what the run pinned), `slides/` (each slide scene's still), `source/` (the
@@ -94,6 +95,23 @@ never cut. `"video": { "trimWaits": "cut" | "speed" | "off", "trimWaitsOver": 1.
 platform or tour; `--no-trim` keeps the raw pacing for one run. report.json `trimmed` (and report.md "Video") says how
 much each scene lost. Captions add "Simulated data" over scenes a mock answered in, and a short note when a tolerated
 known issue is on screen.
+
+**Timeline:** every recording writes `timeline.json` (schema `aft-timeline/1`): the machine time behind the video,
+measured, per phase (`generate`: the generate run whose folder the tour is in; `validate`: checks of the same tour
+file since its last video; `setup`: app, sign-in and test data before the first scene, cleanup after the last;
+`run`: the filmed scenes, their cut waits and the time off camera between them; `render`: voice, slides and
+assembling the video, up to the final encode, whose time is in the file but not on the bar), each segment with its
+place on the bar and in the video. report.md "Time" and report.json `time` give the line
+`0:42 video · 1:36 machine time (setup 0:13 · run 0:42 · render 0:41) · 2.3×`. Hand edits and reused footage aren't
+this run's work (reused scenes count the earlier run's time; `--from-stage` leaves out the stage's). `"video": {
+"timeline": true }` (or `{ "bar", "include": [phases], "slowOver": 3, "labelOver": 2, "height": 6, "position": "top" }`) on the platform
+or tour, or `--timeline [top|bottom]` / `--no-timeline` / `--timeline-include setup,render` for one run, burns a thin bar along
+the top of the video (`"position": "bottom"` or `--timeline bottom` for the other edge; players cover the bottom with
+their controls) in the captions' pass, or one encode of its own: its length is the machine time, solid where
+the video plays in real time, faint where a wait was skipped, amber where a skipped page load / `waitFor` /
+`waitForResponse` took over `slowOver` seconds; a playhead jumps across each skip, with "skipped 0:18" (and what:
+setup, off camera, slow wait) over it for a moment, and the summary line in the last seconds. The UI's tour page has a
+⏱ toggle and the phases for it. Presentation only: never makes `--reuse` record again.
 
 **Captions:** the narration is split into cues of at most `maxLines` lines (default 2) of at most `maxCharsPerLine`
 characters (default 42), lines balanced, never two sentences in one cue, timed from the voice's own word times (SAPI
@@ -898,7 +916,7 @@ tour.json → a run (platform composition, launch/attach, login, hooks, fixtures
 fixtures, init · `platform-cli.mjs` `aft platform` · `session.mjs` / `session-daemon.mjs` sessions, snapshot, locate,
 try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mjs` the app a command targets · `recorder.mjs` Tour (paced recording, cursor, trace, mask) · `discover.mjs` crawl ·
 `plan.mjs` heuristic and Claude planners, stories · `converse.mjs` generate as a conversation · `capture.mjs` recording by hand ·
-`narrate-timing.mjs` scene timing · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
+`narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
 `doctor.mjs` checks · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
 decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
 hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results. Tests: `npm test`.

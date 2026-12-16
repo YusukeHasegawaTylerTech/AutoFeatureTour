@@ -315,7 +315,7 @@ export class Tour {
     fs.rmSync(recording, { force: true });
     await video.saveAs(recording);
     await video.delete();
-    fs.writeFileSync(path.join(this.outDir, 'timings.json'), JSON.stringify({ ...extra, scenes: this.timings }, null, 2));
+    fs.writeFileSync(path.join(this.outDir, 'timings.json'), JSON.stringify({ ...extra, startedAt: new Date(this.t0).toISOString(), scenes: this.timings }, null, 2));
     log(`recording: ${recording}`);
     return recording;
   }

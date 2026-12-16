@@ -555,6 +555,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
         </div>
         <div id="export-msg"></div>
         ${edit && lastVideo ? '<div id="reuse-box"></div>' : ''}
+        <div id="timeline-box"></div>
         ${edit ? `<div class="stage-bar" data-stage-at="setup">${stageButton({ setup: true })} ${stageButton({})}
           <span class="hint">get the app live, with this script's test data, to test by hand (EDIT has ▶ on every scene and step)</span></div><div id="stage-box"></div>` : ''}
         <div id="creds"></div>
@@ -597,6 +598,24 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
         }));
       };
       drawReuse();
+      // ⏱ The timeline bar (--timeline, --timeline-include): what the machine spent against what the viewer watches.
+      // Remembered in this browser; the tour's own "video.timeline" applies when it's left alone.
+      const TL_KEY = 'aft.timeline', TL_PHASES = [['generate', 'writing the script'], ['validate', 'checks'], ['setup', 'setup & cleanup'], ['render', 'voice, slides & video']];
+      const tl = { on: false, include: TL_PHASES.map(p => p[0]), position: 'top', ...(() => { try { return JSON.parse(localStorage.getItem(TL_KEY)) ?? {}; } catch { return {}; } })() };
+      const $tl = $app.querySelector('#timeline-box');
+      const drawTimeline = () => {
+        $tl.innerHTML = `<div class="card reuse-card" style="max-width:900px">
+          <label class="lbl"><input type="checkbox" id="tl-on" ${tl.on ? 'checked' : ''}> ⏱ Timeline bar along the edge
+            <span class="hint">machine time against video time: skipped waits faint, slow ones amber</span></label>
+          ${tl.on ? `<div class="actions tight">${TL_PHASES.map(([k, label]) => `<label class="lbl"><input type="checkbox" data-tl="${k}" ${tl.include.includes(k) ? 'checked' : ''}> ${label}</label>`).join('')}
+            ${['top', 'bottom'].map(k => `<label class="lbl"><input type="radio" name="tl-pos" data-pos="${k}" ${tl.position === k ? 'checked' : ''}> at the ${k}</label>`).join('')}</div>` : ''}</div>`;
+        const save = () => { tl.set = true; localStorage.setItem(TL_KEY, JSON.stringify(tl)); drawTimeline(); };
+        $tl.querySelector('#tl-on').onchange = e => { tl.on = e.target.checked; save(); };
+        $tl.querySelectorAll('[data-pos]').forEach(b => (b.onchange = () => { tl.position = b.dataset.pos; save(); }));
+        $tl.querySelectorAll('[data-tl]').forEach(b => (b.onchange = () => { tl.include = TL_PHASES.map(p => p[0]).filter(k => k === b.dataset.tl ? b.checked : tl.include.includes(k)); save(); }));
+      };
+      drawTimeline();
+      const timelineArgs = () => (tl.on ? ['--timeline', tl.position, '--timeline-include', ['run', ...tl.include].join(',')] : tl.set ? ['--no-timeline'] : []);
       const reuseArgs = () => (reuse.on && reuse.any ? ['--reuse', ...(reuse.force.size ? ['--record-again', [...reuse.force].sort((a, b) => a - b).join(',')] : [])] : []);
       let job = null;
       const start = async what => {
@@ -604,7 +623,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
         $app.querySelector('#verdict').innerHTML = `<div class="verdict wait">⏳ ${what === 'run' ? 'Making the video' : 'Checking every step'}…
           <small id="last">Starting</small><div class="actions tight"><button class="chunky small c-red" id="stop">■ STOP</button></div></div>`;
         $app.querySelector('#stop').onclick = () => job?.stop();
-        job = await runJob([what, p, ...(what === 'run' ? reuseArgs() : [])], {
+        job = await runJob([what, p, ...(what === 'run' ? [...reuseArgs(), ...timelineArgs()] : [])], {
           onLine: l => { const s = progress(l, total); const el = $app.querySelector('#last'); if (s && el) el.textContent = s; },
           onDone: r => {
             if (r.ok || r.runDir) return render();   // a run folder exists: the page reads its result
