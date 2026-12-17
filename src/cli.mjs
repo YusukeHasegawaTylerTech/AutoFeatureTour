@@ -15,6 +15,15 @@
 //                | --accept p1 | --reject p1 | --finish [--force] | --end [--keep]    continue it (no flag: its state)
 //   aft all      --story <file|text> --base-url <url> [--llm claude]   generate → validate → run, one run folder
 //   aft render   <tour>  [--record]                   narration over slides, clips or title cards, or a recording
+//   aft run|render|validate <tour.json> --bookends | --no-bookends   standard slides from the story around the tour: title +
+//                                                    criteria first, results + closing last (default: the tour's or
+//                                                    platform's "bookends"; generate --story turns it on, --no-bookends off)
+//   aft slides   templates                           the standard slide templates (title, problem, criteria, screenshot,
+//                                                    before-after, gallery, how-to, section, results, closing), their fields
+//   aft slide    add <tour.json> --template <name> [--after N]   insert a template scene (after scene N as written; default:
+//                                                    at the end, before a closing slide), filled in from the story
+//     (slides filled in from the run's results, captures and stills are spoken and drawn after the browser scenes;
+//      <run>/slides/<scene>.json is each slide as filled in)
 //   aft generate --from <doc.md> [--llm claude] [--platform <name>] [--max-scenes 12]
 //                                                    an explainer: a document's outline as narrated slide scenes (no app)
 //   aft scratch  [<name>] [--from <doc.md> [--update] [--max-scenes n] | --from-tour <scratch name|tour>] [--pages] [--force]   one-off tours in scratch/<name>/ (git-ignored); no name: the list
@@ -109,6 +118,8 @@ import { ConfigError, loadTourJson, materialize, missingCredentials } from './de
 import { check as checkSchema, schemaFor, schemaRef, schemasDir, schemaTypes, writeSchemaCopy } from './schema.mjs';
 import { writeFindings } from './findings.mjs';
 import { contactSheet, deckSettings, narrationWarnings, OUTLINE_SCHEMA, OUTLINE_SYSTEM, outline, renderSlides } from './slides.mjs';
+import { BindError, bindContext, checkTemplates, expandSlide, listTemplates, newTemplateScene, slidePhase } from './slide-templates.mjs';
+import { plannedCaptures, readCaptures } from './slide-capture.mjs';
 import { appSettingsFor } from './cli-app.mjs';
 import { platformCommand } from './platform-cli.mjs';
 import { call, parseArg, waitCall, readSessions, Session, sessionName, sessionsDir, startDaemon } from './session.mjs';
@@ -143,7 +154,7 @@ import { setup as setupTools, trustSystemCertificates, useInstalledTools } from 
 const toolRoot = homeRoot;   // the data: platforms/, out/, auth/, .sessions/ (AFT_HOME, else the checkout); code paths use codeRoot
 const ENGINE = new Set(['_', 'record', 'noRecord', 'out', 'clips', 'voice', 'rate', 'tail', 'noCaptions', 'captions', 'captionStyle', 'captionWords', 'highlight', 'charsPerLine', 'captionLines', 'listVoices', 'speech', 'name',
   'prompt', 'story', 'llm', 'model', 'maxScenes', 'maxPages', 'tour', 'include', 'exclude', 'manual', 'baseUrl', 'script', 'style',
-  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude', 'noWait', 'waitTimeout', 'parallel']);
+  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude', 'noWait', 'waitTimeout', 'parallel', 'bookends', 'noBookends', 'template', 'after']);
 const safeName = s => String(s).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'tour';
 
 /** A spike's write-up in the standard form (src/findings.mjs); `aft scratch --from findings.md` makes the deck from it. */
@@ -451,12 +462,26 @@ if (process.platform === 'win32') process.on('SIGBREAK', () => onSignal('SIGBREA
 // ---- Loading tours -----------------------------------------------------------------------------------------------
 
 const envOf = args => args.target ?? args.env;
+/** --bookends: true; --no-bookends: false; neither: undefined (the tour's "bookends", else its platform's). */
+const bookendsOf = args => (args.noBookends || args.bookends === false || args.bookends === 'false' ? false : args.bookends ? true : undefined);
 
-async function loadTour(file, args) {
+/**
+ * Template problems a tour has (src/slide-templates.mjs checkTemplates): unknown fields, a before-after without two
+ * images, a gallery of more than four, results / how-to / captures in a tour with no browser scene.
+ */
+const templateProblems = def => (def.scenes ? checkTemplates(def.scenes, { browser: def.needsBrowser !== false }) : []);
+
+async function loadTour(file, args, { templates = 'fail' } = {}) {
   if (!file) throw new UsageError('Give a tour file (tour.json or .tour.mjs), or --script <file>');
   const abs = path.resolve(file);
   if (!fs.existsSync(abs)) throw new UsageError(`No such tour file: ${abs}`);
-  if (abs.endsWith('.json')) return { def: loadTourJson(abs, { env: envOf(args), baseUrl: args.baseUrl, role: args.role, toolRoot }), dir: path.dirname(abs) };
+  if (abs.endsWith('.json')) {
+    const def = loadTourJson(abs, { env: envOf(args), baseUrl: args.baseUrl, role: args.role, toolRoot, bookends: bookendsOf(args) });
+    // validate lists them with every other problem (templates: 'report'); run and render stop here.
+    const problems = templateProblems(def);
+    if (problems.length && templates === 'fail') throw new ConfigError(`${abs}: ${problems.length} slide template problem(s):\n  ${problems.join('\n  ')}`);
+    return { def, dir: path.dirname(abs), templateProblems: problems };
+  }
   // A code tour (the whole-tour escape hatch). With "platform", ctx.platformDir is that platform's folder, and its
   // platform.json supplies pronounce/voice/viewport/mask defaults.
   const def = (await import(pathToFileURL(abs).href)).default;
@@ -475,9 +500,68 @@ async function loadTour(file, args) {
 const runName = (def, args) => args.name ?? (def.story?.id && !def.name.startsWith(def.story.id) ? `${def.story.id}-${def.name}` : def.name);
 
 function scenesOf(def, tourDir) {
+  // written: the scene's place in the file as written (null for inserted bookends); slide: as given (templates and
+  // bindings are expanded later, src/slide-templates.mjs expandSlide).
   return def.scenes
-    ? def.scenes.map((s, i) => ({ number: i + 1, id: `scene-${String(i + 1).padStart(2, '0')}`, title: s.title, narration: s.narration ?? '', cues: [], ...(s.offCamera ? { offCamera: true } : {}), ...(s.slide ? { slide: s.slide } : {}), ...(s.hold != null ? { hold: s.hold } : {}), ...(s.voice ? { voice: s.voice } : {}), ...(s.rate != null ? { rate: s.rate } : {}) }))
+    ? def.scenes.map((s, i) => ({ number: i + 1, id: `scene-${String(i + 1).padStart(2, '0')}`, written: s.written === undefined ? i + 1 : s.written, title: s.title, narration: s.narration ?? '', cues: [], ...(s.offCamera ? { offCamera: true } : {}), ...(s.slide ? { slide: s.slide } : {}), ...(s.hold != null ? { hold: s.hold } : {}), ...(s.voice ? { voice: s.voice } : {}), ...(s.rate != null ? { rate: s.rate } : {}) }))
     : parseScript(path.resolve(tourDir, def.script));
+}
+
+const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const readJsonFile = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+
+/**
+ * The values slide bindings are filled from (src/slide-templates.mjs bindContext): the story, the tour, this run, its
+ * scenes, the scene stills (screens/<id>.png) and captures (captures.json) so far, and report (report.json after the
+ * run, { criteria, review, steps } after a dry run, null before). lenient: a missing value shows as ‹key›.
+ */
+function bindFor(def, scenes, outDir, { report = null, lenient = false } = {}) {
+  const stills = {};
+  for (const s of scenes) { const f = path.join(outDir, 'screens', `${s.id}.png`); if (fs.existsSync(f)) stills[s.id] = f; }
+  const started = Date.parse(readJsonFile(path.join(outDir, 'run.json'))?.startedAt ?? '');
+  return bindContext({
+    story: def.story, tour: { name: def.name, platform: def.platform ?? null },
+    run: { id: path.basename(outDir), date: localDate() },
+    scenes: scenes.map(s => ({ id: s.id, number: s.number, written: s.written ?? null, title: s.title, ...(s.slide ? { slide: s.slide } : {}), ...(s.offCamera ? { offCamera: true } : {}), browser: !s.slide && !s.offCamera })),
+    audience: def.raw?.audience, report, stills, captures: readCaptures(outDir),
+    seconds: Number.isFinite(started) ? (Date.now() - started) / 1000 : null, lenient,
+  });
+}
+
+/** Slide scenes drawn before the run ('pre') or after it, from its results ('post': src/slide-templates.mjs slidePhase). */
+const phaseOf = (s, scenes) => (s.slide ? slidePhase(s, scenes) : null);
+
+/**
+ * Fills in the templates and bindings of these slide scenes, in place (title, narration, slide), and writes each
+ * expanded slide to <outDir>/slides/<id>.json (image files relative to the run folder). Returns the BindErrors when
+ * onBindError is 'collect'; else a BindError is a ConfigError (a tour that can't be filled in isn't ready).
+ */
+function expandScenes(list, ctx, { tourDir, outDir, onBindError = 'fail' } = {}) {
+  const errors = [];
+  for (const s of list) {
+    let x;
+    try { x = expandSlide(s, ctx, { dir: tourDir }); } catch (e) {
+      if (!(e instanceof BindError)) throw e;
+      if (onBindError === 'collect') { errors.push({ scene: s, error: e }); continue; }
+      throw new ConfigError(e.message);
+    }
+    Object.assign(s, { title: x.title, narration: x.narration ?? '', slide: x.slide, expanded: true });
+    writeExpanded(s, outDir);
+  }
+  return errors;
+}
+
+function writeExpanded(s, outDir) {
+  const rel = f => (f && path.isAbsolute(f) ? path.relative(outDir, f).split(path.sep).join('/') : f);
+  const img = i => (i && typeof i === 'object' ? { ...i, file: rel(i.file) } : typeof i === 'string' ? rel(i) : i);
+  const slide = { ...s.slide, ...(s.slide.image ? { image: img(s.slide.image) } : {}), ...(Array.isArray(s.slide.images) ? { images: s.slide.images.map(img) } : {}) };
+  fs.mkdirSync(path.join(outDir, 'slides'), { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'slides', `${s.id}.json`), JSON.stringify({ id: s.id, number: s.number, title: s.title, narration: s.narration, slide }, null, 2) + '\n');
+}
+
+/** script.md: each scene's narration (post-run slides' once the run has filled them in). */
+function writeScript(outDir, scenes) {
+  fs.writeFileSync(path.join(outDir, 'script.md'), scenes.map(s => `## ${s.number}. ${s.title}\n\n${s.offCamera ? '(off camera: runs and is checked, not filmed)' : s.pending ? '(a slide filled in from the run\'s results: its narration is written after the run)' : s.narration}\n`).join('\n'));
 }
 
 function newTour(def, outDir, scenes, args, extra = {}) {
@@ -575,18 +659,38 @@ function scriptIssues(raw) {
   return out;
 }
 
-async function validate(def, tourDir, outDir, args) {
+async function validate(def, tourDir, outDir, args, { templateProblems = [] } = {}) {
   if (def.scenes && !def.record) throw new UsageError('Nothing to validate');
   if (!def.raw) log('note: a .tour.mjs is code; validate runs it without recording but only reports errors it throws');
   const scenes = scenesOf(def, tourDir);
   // Script problems first: they need no app (scenes with nothing to do, steps the generator couldn't ground).
   const issues = def.raw ? scriptIssues(def.raw) : [];
+  // Slide template problems (checkTemplates: "scene-NN (template): …") are listed with them, as blocking lines.
+  for (const p of templateProblems) issues.push({ scene: p.match(/^scene-\d+/)?.[0] ?? '-', step: '-', action: 'slide', ok: false, error: p });
   for (const i of issues) log(`script: ${i.scene}: ${i.error}`);
   // Slides are drawn (outDir/slides/), so a text that doesn't fit shows up here; the browser runs only for the rest.
-  const slides = await drawSlides(def, scenes, tourDir, outDir);
+  // Those filled in from the run's results (post) are drawn after the dry run, from its results.
+  const filmedSlides = scenes.filter(s => s.slide && !s.offCamera);
+  const post = filmedSlides.filter(s => phaseOf(s, scenes) === 'post');
+  const pre = scenes.filter(s => !post.includes(s));
+  expandScenes(pre.filter(s => s.slide), bindFor(def, scenes, outDir), { tourDir, outDir });
+  const slides = await drawSlides(def, scenes, tourDir, outDir, { only: pre });
   const ran = def.needsBrowser === false ? Object.assign([], { firings: [], mocks: [], fixtures: [], artifacts: [] })
     : await recordWith(def, tourDir, outDir, scenes, args, { dryRun: true });
   const report = [...issues, ...slides.entries, ...ran];
+  const reviewOfReport = () => (def.raw && def.raw.style !== 'explainer' ? reviewOf({ raw: def.raw, steps: report, criteria: criteriaOf(def, report), firings: ran.firings ?? [], mocks: ran.mocks ?? [],
+    passed: !report.some(r => !r.ok && !r.optional && !r.knownIssue), complete: !ran.partial, fixtures: ran.fixtures ?? [], artifacts: ran.artifacts ?? [] }) : null);
+  if (post.length) {
+    // The dry run's results, as the run's report would have them: a value that's missing is a blocking line (the
+    // slide is still drawn, with ‹key› for it, so its fit is checked too).
+    const results = { criteria: criteriaOf(def, report), review: reviewOfReport(), steps: report };
+    const bad = expandScenes(post, bindFor(def, scenes, outDir, { report: results }), { tourDir, outDir, onBindError: 'collect' });
+    if (bad.length) expandScenes(bad.map(b => b.scene), bindFor(def, scenes, outDir, { report: results, lenient: true }), { tourDir, outDir });
+    const drawn = await drawSlides(def, scenes, tourDir, outDir, { only: post });
+    for (const b of bad) report.push({ scene: b.scene.id, step: '-', action: 'slide', ok: false, error: b.error.message, spec: { slide: b.scene.slide?.heading ?? b.scene.title } });
+    report.push(...drawn.entries.filter(e => !bad.some(b => b.scene.id === e.scene)));
+    slides.warnings.push(...drawn.warnings);
+  }
   const failed = report.filter(r => !r.ok);
   const blocking = failed.filter(r => !r.optional && !r.knownIssue);
   const lines = [`# Validation: ${def.name}`, '', `${report.length} steps checked: ${report.length - failed.length} resolved, ${failed.length} failed` +
@@ -599,8 +703,7 @@ async function validate(def, tourDir, outDir, args) {
     lines.push(`| ${r.ok ? '✔' : r.optional ? '⚠' : '✘'} | ${r.scene} | ${r.step} | ${r.action} | \`${target.replace(/\|/g, '\\|')}\` | ${result.replace(/\|/g, '\\|')} |`);
   }
   // The same review as a run's (src/review.mjs): evidence per criterion, findings, the story's decisions.
-  const review = def.raw && def.raw.style !== 'explainer' ? reviewOf({ raw: def.raw, steps: report, criteria: criteriaOf(def, report), firings: ran.firings ?? [], mocks: ran.mocks ?? [], passed: !blocking.length, complete: !ran.partial,
-    fixtures: ran.fixtures ?? [], artifacts: ran.artifacts ?? [] }) : null;
+  const review = reviewOfReport();
   const warnings = [...(def.warnings ?? []), ...slides.warnings];
   if (warnings.length) lines.splice(3, 0, '', ...warnings.map(w => '⚠ ' + w));
   if (review) lines.splice(3, 0, '', `**${review.label}**${review.open ? ` · ${review.open} finding(s) to decide` : ''}`, ...review.evidence.map(e => `- AC${e.id}: ${e.strength} (${e.reasons.join('; ')})`));
@@ -615,18 +718,22 @@ async function validate(def, tourDir, outDir, args) {
  * Draws the tour's slide scenes into outDir/slides/ (src/slides.mjs). Returns { files: { <scene id>: png },
  * warnings, entries } (entries: one validation line per slide). A slide that can't be drawn is a TOOLING failure.
  */
-async function drawSlides(def, scenes, tourDir, outDir) {
-  const filmed = scenes.filter(s => !s.offCamera);
+async function drawSlides(def, scenes, tourDir, outDir, { only = null } = {}) {
+  const all = scenes.filter(s => !s.offCamera);
+  // only: a part of the scenes (slides before the run, or after it); numbered among all of them.
+  const filmed = only ? all.filter(s => only.includes(s)) : all;
   // What a voice would misread in the narration, for every filmed scene (slides or not).
   const spoken = filmed.flatMap(s => narrationWarnings(s.narration, def.pronounce).map(w => `${s.id} narration: ${w}`));
   const todo = filmed.filter(s => s.slide);
   if (!todo.length) return { files: {}, frames: {}, warnings: spoken, entries: [] };
   let r;
-  try { r = await renderSlides(todo, { outDir, dir: tourDir, style: def.slides, log, total: filmed.length }); } catch (e) {
+  try { r = await renderSlides(todo, { outDir, dir: tourDir, style: def.slides, log, total: all.length }); } catch (e) {
     if (/slide image/.test(e.message)) throw new ConfigError(e.message);
     throw new Failure('tooling', `couldn't draw the slides: ${e.message}`);
   }
-  const sheet = contactSheet(outDir, todo, r.files);
+  // The deck page has every slide drawn so far in this run folder (before the run and after it).
+  const drawn = Object.fromEntries(all.filter(s => s.slide).map(s => [s.id, path.join(outDir, 'slides', `${s.id}.png`)]).filter(([id, f]) => r.files[id] || fs.existsSync(f)));
+  const sheet = contactSheet(outDir, all.filter(s => drawn[s.id]), { ...drawn, ...r.files });
   const entries = todo.map(s => {
     const w = r.warnings.find(x => x.startsWith(`${s.id}:`));
     return { scene: s.id, step: '-', action: 'slide', ok: true, ...(w ? { warning: w } : {}), spec: { slide: s.slide.heading ?? s.title } };
@@ -642,7 +749,7 @@ async function drawSlides(def, scenes, tourDir, outDir) {
  * with paths rewritten into the copy, so `aft run <run>/source/tour.json` re-renders it later, wherever the original
  * was (a temp folder, another checkout). Platform files (fragments, fixtures) stay with the platform, by name.
  */
-function keepSource(def, tourDir, outDir) {
+function keepSource(def, tourDir, outDir, args = {}) {
   if (!def.tourFile || !/\.json$/i.test(def.tourFile)) return null;
   const src = path.join(outDir, 'source');
   const assets = path.join(src, 'assets');
@@ -660,8 +767,17 @@ function keepSource(def, tourDir, outDir) {
   };
   for (const [i, s] of (raw.scenes ?? []).entries()) {
     // A shared slide is copied in as it was used (the copy stands alone).
-    if (s.slide?.use && def.scenes?.[i]?.slide) { s.slide = { ...def.scenes[i].slide }; s.narration ??= def.scenes[i].narration; }
-    if (s.slide?.image) s.slide.image = copy(path.resolve(tourDir, s.slide.image));
+    // (def.scenes may have bookends inserted: its scenes say where they were written.)
+    const d = def.scenes?.find(x => x.written === i + 1) ?? (def.scenes?.[i]?.written === undefined ? def.scenes?.[i] : null);
+    if (s.slide?.use && d?.slide) { s.slide = { ...d.slide }; s.narration ??= d.narration; }
+    // Images: a file name, or an image object with a "file" (captures and stills are made by the run).
+    const own = i => {
+      if (typeof i === 'string') return copy(path.resolve(tourDir, i));
+      if (i && typeof i === 'object' && typeof i.file === 'string') return { ...i, file: copy(path.resolve(tourDir, i.file)) };
+      return i;
+    };
+    if (s.slide?.image) s.slide.image = own(s.slide.image);
+    if (Array.isArray(s.slide?.images)) s.slide.images = s.slide.images.map(own);
     for (const st of s.steps ?? []) if (st.upload) st.files = [st.files].flat().map(f => {
       const abs = path.resolve(tourDir, f);
       return fs.existsSync(abs) ? copy(abs) : f; // a platform fixture file: found by the platform again
@@ -674,6 +790,14 @@ function keepSource(def, tourDir, outDir) {
   else if (def.pagesDir) raw.pages = path.relative(src, def.pagesDir).split(path.sep).join('/');
   // The findings document comes along, so the copy summarizes its findings too.
   if (def.findingsFile && fs.existsSync(def.findingsFile)) { fs.copyFileSync(def.findingsFile, path.join(src, 'findings.md')); raw.findings = 'findings.md'; }
+  // The tour's own slide look: a logo and a font file, relative to the tour.
+  for (const k of ['logo', 'font']) {
+    const v = raw.slides?.[k];
+    if (typeof v === 'string' && (k === 'logo' || /\.(woff2?|ttf|otf)$/i.test(v)) && fs.existsSync(path.resolve(tourDir, v))) raw.slides[k] = copy(path.resolve(tourDir, v));
+  }
+  // --bookends / --no-bookends: the copy says what this run did.
+  const bookends = bookendsOf(args);
+  if (bookends !== undefined) raw.bookends = bookends;
   raw.$schema = schemaRef(src, 'tour');
   const file = path.join(src, path.basename(def.tourFile));
   fs.writeFileSync(file, JSON.stringify(raw, null, 2) + '\n');
@@ -730,7 +854,7 @@ async function carryFromStage(def, args) {
  * aft run --reuse [<run>]: which browser scenes' footage an earlier run (the one given, else the newest finished
  * recording of this tour) still has, unchanged (src/reuse.mjs). null: record everything.
  */
-function reuseFor(def, fp, args, outDir, speech, carry) {
+function reuseFor(def, fp, args, outDir, speech, carry, scenes = []) {
   if (!fp) throw new UsageError('--reuse needs a tour.json (a code tour has no steps to compare)');
   if (carry) throw new UsageError('--reuse and --from-stage both pick what to record: use one');
   if (args.fromStep || args.untilStep) throw new UsageError('--reuse picks where recording starts: not with --from-step / --until-step');
@@ -745,11 +869,46 @@ function reuseFor(def, fp, args, outDir, speech, carry) {
   const force = args.recordAgain === undefined || args.recordAgain === true ? [] : String(args.recordAgain).split(',').map(x => x.trim()).filter(Boolean);
   if (force.some(n => !/^\d+$/.test(n) || !def.raw.scenes[n - 1])) throw new UsageError(`--record-again takes scene numbers, 1 to ${def.raw.scenes.length}, comma-separated (got "${args.recordAgain}")`);
   const p = reusePlan(fp, src.fp, dir, { force });
+  if (p.all) {
+    // No browser: the slides' captures must come from the earlier run too, each one shot the same way (its hash).
+    const planned = plannedCaptures(scenes);
+    if (planned.length) {
+      const old = readJsonFile(path.join(dir, 'captures.json'))?.captures ?? [];
+      const used = new Set();
+      const captures = [];
+      for (const c of planned) {
+        const hit = old.find(o => o.hash === c.hash && !used.has(o.id) && fs.existsSync(path.join(dir, o.file ?? `captures/${o.id}.png`)));
+        if (!hit) { log(`reuse: ${c.sceneId}'s capture ${c.id} isn't in ${path.basename(dir)} (new, or shot differently): recording everything`); return null; }
+        used.add(hit.id);
+        captures.push({ from: hit, to: c });
+      }
+      p.captures = captures;
+    }
+  }
   const ids = p.scenes.map(s => s.id).join(', ');
   if (p.all) log(`reuse: no browser scene changed since ${path.basename(dir)}: footage of ${ids || 'no scene'} taken from it; the browser isn't started`);
   else if (p.scenes.length) log(`reuse: footage of ${ids} from ${path.basename(dir)}; ${p.changed}: recorded again from there`);
   else log(`reuse: nothing to reuse from ${path.basename(dir)} (${p.changed}); recording everything`);
+  if (p.captures) log(`reuse: ${p.captures.length} capture(s) taken from ${path.basename(dir)}`);
   return p.all || p.scenes.length ? p : null;
+}
+
+/** The reuse-all case: the earlier run's stills of the reused scenes and its captures, under this run's ids. */
+function copyReusedImages(outDir, reuse) {
+  for (const r of reuse.scenes) {
+    const from = path.join(reuse.dir, 'screens', `${r.from}.png`);
+    if (!fs.existsSync(from)) continue;
+    fs.mkdirSync(path.join(outDir, 'screens'), { recursive: true });
+    fs.copyFileSync(from, path.join(outDir, 'screens', `${r.id}.png`));
+  }
+  if (!reuse.captures?.length) return;
+  fs.mkdirSync(path.join(outDir, 'captures'), { recursive: true });
+  const captures = reuse.captures.map(({ from, to }) => {
+    const file = `captures/${to.id}.png`;
+    fs.copyFileSync(path.join(reuse.dir, from.file ?? `captures/${from.id}.png`), path.join(outDir, file));
+    return { ...from, id: to.id, scene: to.sceneId, index: to.index, hash: to.hash, file, reusedFrom: `${path.basename(reuse.dir)}/${from.id}` };
+  });
+  fs.writeFileSync(path.join(outDir, 'captures.json'), JSON.stringify({ schema: 'aft-captures/1', captures }, null, 2) + '\n');
 }
 
 /** A run that reused every browser scene ran no checks: its report is the earlier run's, saying so. */
@@ -766,6 +925,10 @@ async function render(def, tourDir, outDir, args) {
   // --slides-only: the slides as pictures (and slides/index.html, the whole deck), in seconds: no voice, no video.
   if (args.slidesOnly) {
     const scenes = scenesOf(def, tourDir);
+    // A preview: slides filled in from a run's results show ‹key› for what only the run can say.
+    const post = scenes.filter(s => !s.offCamera && phaseOf(s, scenes) === 'post');
+    expandScenes(scenes.filter(s => s.slide && !post.includes(s)), bindFor(def, scenes, outDir), { tourDir, outDir });
+    expandScenes(post, bindFor(def, scenes, outDir, { lenient: true }), { tourDir, outDir });
     const r = await drawSlides(def, scenes, tourDir, outDir);
     if (!r.sheet) throw new UsageError('--slides-only: this tour has no slide scenes');
     console.log(`slides: ${r.sheet}`);
@@ -784,10 +947,14 @@ async function render(def, tourDir, outDir, args) {
   const carry = args.fromStage ? await carryFromStage(def, args) : null;
   // --from-stage: the scenes the stage already did are neither recorded nor in the video.
   const scenes = scenesOf(def, tourDir).filter(s => !carry || s.number >= carry.fromScene);
-  fs.writeFileSync(path.join(outDir, 'script.md'), scenes.map(s => `## ${s.number}. ${s.title}\n\n${s.offCamera ? '(off camera: runs and is checked, not filmed)' : s.narration}\n`).join('\n'));
-
   // Off-camera scenes run (and are checked) but have no narration, clip or caption.
   const filmed = scenes.filter(s => !s.offCamera);
+  // Slides filled in from the run's results (results, criteria with ticks, captures, stills, {result.*}) are spoken
+  // and drawn after the browser scenes; the rest now, with their templates and bindings filled in.
+  const post = filmed.filter(s => phaseOf(s, scenes) === 'post');
+  for (const s of post) s.pending = true;
+  expandScenes(filmed.filter(s => s.slide && !post.includes(s)), bindFor(def, scenes, outDir), { tourDir, outDir });
+  writeScript(outDir, scenes);
   // Which voice says each scene: the scene's own "voice", else --voice, else the tour's (or its platform's); names
   // may be short ("Zira"). Checked before anything is spoken, so a typo fails at once with the installed list.
   const voiceOf = async s => {
@@ -806,22 +973,24 @@ async function render(def, tourDir, outDir, args) {
   for (const s of filmed) s.voiceName = await voiceOf(s);
   const used = [...new Set(filmed.map(s => s.voiceName ?? '(system default)'))];
   if (provider !== 'silent') log(`voice${used.length > 1 ? 's' : ''}: ${used.join(', ')}`);
-  for (const s of filmed) {
+  const say = async s => {
     s.wav = path.join(outDir, `${s.id}.wav`);
     s.words = (await speak({ text: spokenText(s.narration, def.pronounce), wav: s.wav, voice: s.voiceName, rate: rateOf(s), provider }))?.words ?? [];
     s.narrationSeconds = await duration(s.wav);
     s.seconds = s.narrationSeconds + (s.hold != null ? Number(s.hold) : tail); // "hold": this scene's pause after its narration
-  }
-  log(`narration (${provider}): ${filmed.length} scenes, ${num(filmed.reduce((a, s) => a + s.seconds, 0))} s`);
-  const slides = await drawSlides(def, scenes, tourDir, outDir);
-  const source = keepSource(def, tourDir, outDir);
+  };
+  const now = filmed.filter(s => !post.includes(s));
+  for (const s of now) await say(s);
+  log(`narration (${provider}): ${now.length} scenes, ${num(now.reduce((a, s) => a + s.seconds, 0))} s${post.length ? ` (${post.length} slide(s) after the run)` : ''}`);
+  const slides = await drawSlides(def, scenes, tourDir, outDir, { only: scenes.filter(s => !post.includes(s)) });
+  const source = keepSource(def, tourDir, outDir, args);
   if (source) log(`source: ${source} (re-render with aft run on it)`);
 
   const clipsDir = path.resolve(args.clips ?? (args.record ? path.join(outDir, 'clips') : path.join(tourDir, 'clips', def.name)));
   // What each browser scene depends on (reuse.json), so a later --reuse can tell which footage still holds.
   const speech = (s, d) => ({ voice: s.voice ?? (args.voice === 'silent' ? null : args.voice) ?? d.voice ?? null, rate: Number(s.rate ?? args.rate ?? d.rate ?? 0), tail: s.hold ?? tail });
   const fp = args.record && def.raw && def.needsBrowser !== false ? fingerprints(def, speech) : null;
-  const reuse = args.reuse && args.record && def.needsBrowser !== false ? reuseFor(def, fp, args, outDir, speech, carry) : null;
+  const reuse = args.reuse && args.record && def.needsBrowser !== false ? reuseFor(def, fp, args, outDir, speech, carry, scenesOf(def, tourDir)) : null;
   const reused = new Map((reuse?.scenes ?? []).map(r => [r.id, r]));
   const oldTimings = reuse ? JSON.parse(fs.readFileSync(path.join(reuse.dir, 'timings.json'), 'utf8')) : null;
   // A reused scene: its old clip (already trimmed), its old mock and known-issue captions.
@@ -841,6 +1010,8 @@ async function render(def, tourDir, outDir, args) {
   else if (reuse?.all) {
     // Nothing the browser does changed: no app, login or browser; the checks are the earlier run's.
     for (const s of filmed.filter(x => reused.has(x.id))) takeOld(s);
+    // Its stills and captures too, for the slides filled in after the run.
+    copyReusedImages(outDir, reuse);
     // Its timings under this run's scene ids, so this run can be reused in turn.
     const byId = new Map(reuse.scenes.map(r => [r.from, r.id]));
     fs.writeFileSync(path.join(outDir, 'timings.json'), JSON.stringify({ ...oldTimings, reusedFrom: reuse.dir,
@@ -885,6 +1056,23 @@ async function render(def, tourDir, outDir, args) {
     }
   }
   if (fp) writeFingerprints(outDir, reuse?.all ? { ...fp, reusedFrom: reuse.dir } : fp);
+
+  if (post.length) {
+    // After the run: its report, stills and captures fill these slides in; then they're spoken and drawn.
+    clockAt.postStart = Date.now();
+    const report = readJsonFile(path.join(outDir, 'report.json'));
+    // A preview (no recording) has no results: what only a run can say shows as ‹key›.
+    if (!args.record) log(`${post.map(s => s.id).join(', ')}: filled in from a run's results; this render has none, so they show placeholders`);
+    expandScenes(post, bindFor(def, scenes, outDir, { report, lenient: !args.record }), { tourDir, outDir });
+    for (const s of post) { delete s.pending; await say(s); }
+    log(`narration (${provider}), after the run: ${post.length} slide(s), ${num(post.reduce((a, s) => a + s.seconds, 0))} s`);
+    const late = await drawSlides(def, scenes, tourDir, outDir, { only: post });
+    Object.assign(slides.files, late.files);
+    slides.frames = { ...(slides.frames ?? {}), ...(late.frames ?? {}) };
+    slides.warnings = [...(slides.warnings ?? []), ...late.warnings];
+    writeScript(outDir, scenes);
+    clockAt.postEnd = Date.now();
+  }
 
   const segments = [];
   for (const s of filmed) {
@@ -955,9 +1143,12 @@ function timelineOf({ outDir, filmed, clockAt, settings, carry, reuse }) {
   const before = [...earlierPhases(tourFile, outDir),
     { phase: 'render', label: 'voice & slides', seconds: sec(clockAt.start, clockAt.recordStart ?? clockAt.finalStart) },
     ...(scenes.length ? [{ phase: 'setup', label: 'setup', seconds: sec(clockAt.recordStart, at(scenes[0].start)) }] : [])];
+  // Slides filled in after the run (their voice and drawing) are render time too, apart from assembling the video.
+  const late = clockAt.recordEnd ? sec(clockAt.postStart, clockAt.postEnd) : 0;
   const after = [
     ...(scenes.length ? [{ phase: 'setup', label: 'cleanup', seconds: sec(at(scenes.at(-1).end), clockAt.recordEnd) }] : []),
-    ...(clockAt.recordEnd ? [{ phase: 'render', label: 'video', seconds: sec(clockAt.recordEnd, clockAt.finalStart) }] : [])];
+    ...(late ? [{ phase: 'render', label: 'slides after the run', seconds: late }] : []),
+    ...(clockAt.recordEnd ? [{ phase: 'render', label: 'video', seconds: Math.max(0, sec(clockAt.recordEnd, clockAt.finalStart) - late) }] : [])];
   // Off camera between two filmed scenes of this recording (off-camera scenes, a renewed sign-in).
   const gapBefore = id => { const i = scenes.findIndex(x => x.id === id); return i > 0 ? Math.max(0, scenes[i].start - scenes[i - 1].end) : 0; };
   const tl = buildTimeline({ before, after, settings,
@@ -1042,6 +1233,12 @@ async function generateInto(out, args, { url, story, name }) {
     if (tour.draft && tour.baseUrl) tour.needs = tour.needs?.filter(n => !n.startsWith('a target'));
     if (tour.needs && !tour.needs.length) { delete tour.needs; delete tour.draft; }
     tour.target = base.target ?? base.name;
+    fs.writeFileSync(tourFile, JSON.stringify(tour, null, 2));
+  }
+  // A tour made from a story opens with its title and criteria and ends with the results and a closing slide
+  // (src/slide-templates.mjs bookendScenes), unless --no-bookends.
+  if (story && !args.noBookends && args.bookends !== false && tour.bookends === undefined) {
+    tour.bookends = true;
     fs.writeFileSync(tourFile, JSON.stringify(tour, null, 2));
   }
   log(`script: ${tour.scenes.length} scenes → ${tourFile} (narration for review: ${path.join(out, 'script.md')})`);
@@ -1352,9 +1549,9 @@ const commands = {
       console.log(`✔ ${file} matches schemas/${type}.schema.json`);
       return { file, type, problems: [] };
     }
-    const { def, dir } = await loadTour(file, args);
+    const { def, dir, templateProblems: problems } = await loadTour(file, args, { templates: 'report' });
     if (args.reset) await commands.reset({ ...args, _: ['reset'], platform: def.platform, tour: file, target: envOf(args) ?? def.env, name: undefined });
-    const r = await withRun(runName(def, args), args, 'validate', out => withFindings(def, out, 'validated', () => validate(def, dir, out, args)));
+    const r = await withRun(runName(def, args), args, 'validate', out => withFindings(def, out, 'validated', () => validate(def, dir, out, args, { templateProblems: problems })));
     if (r.blocking) { lastData = r; throw new StepError(`${r.blocking} step(s) can't be resolved; see validation.md in the run folder`); }
     return r;
   },
@@ -1376,7 +1573,7 @@ const commands = {
     const r = await withRun(name, args, 'all', async out => {
       const { tour, tourFile } = await generateInto(out, args, { url, story, name });
       if (tour.draft) throw new StepError(`the generated script is a draft and wasn't recorded: edit ${tourFile}, then aft validate / aft run it`);
-      const def = loadTourJson(tourFile, { env: envOf(args), baseUrl: args.baseUrl, role: args.role, toolRoot });
+      const { def } = await loadTour(tourFile, args);
       const v = await validate(def, out, out, args);
       blocking = v.blocking;
       if (blocking) return { tour: tourFile, validation: v.report, blocking };
@@ -1418,7 +1615,7 @@ const commands = {
     return withRun(name, args, 'auto', async out => {
       const { tour, tourFile } = await generateInto(out, args, { url, story, name });
       if (tour.draft) throw new StepError(`the generated script is a draft and wasn't recorded: edit ${tourFile}, then aft validate / aft run it`);
-      const def = loadTourJson(tourFile, { env: envOf(args), baseUrl: args.baseUrl, role: args.role, toolRoot });
+      const { def } = await loadTour(tourFile, args);
       return { tour: tourFile, ...(await render(def, out, out, { ...args, record: !args.noRecord })) };
     });
   },
@@ -1729,7 +1926,7 @@ const commands = {
     const tourFile = (fs.existsSync(src) && fs.readdirSync(src).filter(f => /\.json$/.test(f)).map(f => path.join(src, f))[0])
       || (info.input ?? []).map(f => path.resolve(f)).find(f => /\.json$/.test(f) && fs.existsSync(f));
     if (!tourFile) throw new UsageError(`${runDir}: no tour to read (no source/ copy, and the tour it ran is gone)`);
-    const { def } = await loadTour(tourFile, { ...args, _: ['findings', tourFile] });
+    const { def } = await loadTour(tourFile, { ...args, _: ['findings', tourFile] }, { templates: 'ignore' });
     if (args.from) def.findingsFile = path.resolve(String(args.from));
     if (!def.findingsFile) throw new UsageError(`${path.basename(tourFile)} names no findings document: add "findings": "<file.md>" to the tour, or pass --from <file.md>`);
     if (!fs.existsSync(def.findingsFile)) throw new UsageError(`findings document ${def.findingsFile} not found`);
@@ -1894,6 +2091,53 @@ const commands = {
     return data;
   },
 
+  /** `aft slides templates`: the standard slides (src/slide-templates.mjs), what each shows and its fields. */
+  async slides(args) {
+    const sub = args._[1] ?? 'templates';
+    if (sub !== 'templates') throw new UsageError(`Unknown: aft slides ${sub} (templates)`);
+    const templates = listTemplates();
+    if (!json) {
+      for (const t of templates) {
+        const fields = t.fields.map(f => `${f.name}${f.required ? '*' : ''}`).join(', ');
+        console.log(`${t.name.padEnd(13)} ${t.shows}${t.phase === 'post' ? ' (after the run)' : ''}\n${' '.repeat(14)}fields: ${fields || '(none)'}`);
+      }
+      console.log('\nadd one: aft slide add <tour.json> --template <name> [--after N]  (* required)');
+    }
+    return { templates };
+  },
+
+  /**
+   * `aft slide add <tour.json> --template <name> [--after N]`: a template scene, filled in from the tour's story, after
+   * scene N as written (default: at the end, before a closing slide there). The file is checked against the tour schema.
+   */
+  async slide(args) {
+    const sub = args._[1];
+    const usage = 'Usage: aft slide add <tour.json> --template <name> [--after N]  (aft slides templates lists them)';
+    if (sub !== 'add') throw new UsageError(usage);
+    const file = args._[2] && path.resolve(String(args._[2]));
+    if (!file || !fs.existsSync(file)) throw new UsageError(file ? `No such tour file: ${file}` : usage);
+    const names = listTemplates().map(t => t.name);
+    const name = typeof args.template === 'string' ? args.template : null;
+    if (!name || !names.includes(name)) throw new UsageError(`${name ? `Unknown template "${name}"` : 'Give --template <name>'}; the templates: ${names.join(', ')}`);
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new ConfigError(`${file}: not valid JSON (${e.message})`); }
+    if (!Array.isArray(doc.scenes)) throw new ConfigError(`${file}: no "scenes" list (is it a tour?)`);
+    const n = doc.scenes.length;
+    let at;
+    if (args.after !== undefined && args.after !== true) {
+      const after = Number(args.after);
+      if (!Number.isInteger(after) || after < 0 || after > n) throw new UsageError(`--after takes a scene number as written in the file, 0 to ${n} (got "${args.after}")`);
+      at = after;
+    } else at = n && doc.scenes[n - 1]?.slide?.template === 'closing' && name !== 'closing' ? n - 1 : n;
+    const scene = newTemplateScene(name, { story: doc.story });
+    doc.scenes.splice(at, 0, scene);
+    const problems = checkSchema('tour', doc);
+    if (problems.length) throw new ConfigError(`${file}: adding a ${name} slide would make the tour not match its schema:\n  ${problems.join('\n  ')}`);
+    fs.writeFileSync(file, JSON.stringify(doc, null, 2) + '\n');
+    if (!json) console.log(`added a ${name} slide as scene ${at + 1} of ${file}\nnext: edit its fields, then  aft render "${file}" --slides-only  (preview)`);
+    return { tour: file, scene: at + 1, template: name };
+  },
+
   async snapshot(args) {
     const r = await withSession(args, (s, live) => (live ? call(s, 'snapshot', { url: args.url, screenshot: !!args.screenshot }) : s.snapshot({ url: args.url, screenshot: !!args.screenshot })));
     return printers.snapshot(r, args);
@@ -1976,6 +2220,8 @@ async function main() {
     process.env.AFT_LEASE_TIMEOUT = String(args.waitTimeout);
   }
   gitBashCheck(process.argv.slice(2));
+  // --bookends takes no value: a word after it is the next argument (aft run --bookends my.tour.json).
+  if (typeof args.bookends === 'string' && !/^(true|false)$/.test(args.bookends)) { args._.push(args.bookends); args.bookends = true; }
   if (args.listVoices) { console.log((await listVoices()).join('\n')); return; }
   if (args.version) { console.log(JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8')).version); return; }
   const cmd = args._[0];
@@ -1984,7 +2230,7 @@ async function main() {
   const command = commands[cmd] ? cmd : /\.(mjs|json)$/.test(cmd) ? 'render' : null;
   if (!command) throw new UsageError(`Unknown command "${cmd}"`);
   const data = await commands[command](command === cmd ? args : { ...args, _: ['render', ...args._] });
-  if (json) emit({ command: ['platform', 'session', 'stage'].includes(command) ? `${command} ${args._[1] ?? ''}`.trim() : command, ok: true, exitCode: process.exitCode ?? 0,
+  if (json) emit({ command: ['platform', 'session', 'stage', 'slides', 'slide'].includes(command) ? `${command} ${args._[1] ?? ''}`.trim() : command, ok: true, exitCode: process.exitCode ?? 0,
     class: 'ok', ...(lastRunDir ? { runDir: lastRunDir } : {}), data: data ?? null });
 }
 
@@ -1999,7 +2245,7 @@ main().catch(e => {
   if (json) {
     const args = parseArgs(process.argv.slice(2));
     const report = lastRunDir && fs.existsSync(path.join(lastRunDir, 'report.json')) ? path.join(lastRunDir, 'report.json') : undefined;
-    const sub = ['platform', 'session', 'stage'].includes(args._[0]) ? ` ${args._[1] ?? ''}` : '';
+    const sub = ['platform', 'session', 'stage', 'slides', 'slide'].includes(args._[0]) ? ` ${args._[1] ?? ''}` : '';
     emit({ command: args._[0] ? `${args._[0]}${sub}`.trim() : null, ok: false, exitCode: code, class: cls, ...(lastRunDir ? { runDir: lastRunDir } : {}), ...(report ? { report } : {}),
       error: { message: e.message.split('\n')[0], ...(e.message.includes('\n') ? { details: e.message.split('\n').slice(1).map(l => l.trim()).filter(Boolean) } : {}),
         ...(e.entry ? { step: e.entry } : {}) }, data: e.data ?? lastData ?? null });
