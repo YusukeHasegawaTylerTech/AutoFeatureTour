@@ -50,6 +50,7 @@ import { probe, startProcess, waitForHttp } from './recorder.mjs';
 import { acquire, appKey, dataClaims, leases, loginKey, registerService, slotClaims, withLease } from './leases.mjs';
 import { Failure } from './failures.mjs';
 import { fillArtifacts, runSteps, settle, StopRun } from './steps.mjs';
+import { LocatorStore, locatorsFile } from './locators.mjs';
 import { freePort } from './util.mjs';
 import { isSlide, needsBrowser, resolveSlideUses, servePages, slideImage } from './slides.mjs';
 
@@ -316,6 +317,8 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
       const t = ctx.tour;
       t.artifacts = [];
       t.secrets = ctx.secrets;
+      // Self-healing locators: what each target resolved to, beside the tour (<tour>.locators.json, src/locators.mjs).
+      t.locators = new LocatorStore(locatorsFile(path.resolve(file)));
       let services = { procs: [], release() {} };
       const otherServices = [];
       // The app's data (src/leases.mjs): another aft process on the same platform environment waits until this run is
@@ -471,6 +474,7 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
         }
         ctx.fixtures = ledger.summary();
         ctx.artifacts = writeArtifacts(ctx.outDir, t.artifacts, ledger);
+        t.locators?.save();
       }
     },
   };

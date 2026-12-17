@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Failure } from './failures.mjs';
+import { fingerprint, heal as healTarget } from './locators.mjs';
 import { substitute } from './platform.mjs';
 import { log, sleep } from './util.mjs';
 
@@ -73,24 +74,62 @@ export async function scope(page, target, opts = {}) {
   return { root, target: rest };
 }
 
-export async function resolve(page, target0, { timeout = 10000, warnings, onPoll } = {}) {
+/**
+ * A check may heal its target only when it asserts something specific about the element (text, exactText, value, count,
+ * or a state other than visible/hidden/detached) and the target isn't itself the assertion: a bare "it's visible"
+ * check, or a check that finds its element by the text it expects ({ "text": … } or a plain string), never heals.
+ * The expected value is never changed: a heal replaces the target only.
+ */
+export function checkHeals(step = {}, target = step.verify) {
+  if (!target || typeof target !== 'object') return false;
+  if ('url' in target || 'title' in target) return false;
+  if ('text' in target && !['role', 'testId', 'label', 'css', 'placeholder', 'alt'].some(k => k in target)) return false;
+  return ['text', 'exactText', 'value', 'count'].some(k => k in step) || (!!step.state && !['visible', 'hidden', 'detached'].includes(step.state));
+}
+
+/**
+ * heal: { store, onHeal, check, step, role } (store: a LocatorStore, src/locators.mjs). Every element found is
+ * fingerprinted into the store, and a target that isn't found is looked for once more through what it was last time
+ * before it fails; onHeal gets { from, to, via }. check: true for a verify (see checkHeals; step: the verify step).
+ */
+export async function resolve(page, target0, { timeout = 10000, warnings, onPoll, heal } = {}) {
   const until = Date.now() + timeout;
   const { root, target } = await scope(page, target0, { timeout, warnings, onPoll });
   const nth = typeof target === 'object' ? target.nth : undefined;
+  const found = async (loc, also) => {
+    if (heal?.store) {
+      const fp = await fingerprint(loc).catch(() => null);
+      const url = typeof page.url === 'function' ? page.url() : null;
+      for (const k of also ? [target0, also] : [target0]) heal.store.record(k, fp, { url });
+    }
+    return loc;
+  };
   for (;;) {
     for (const loc of candidates(root, target)) {
       const n = await loc.count().catch(() => 0);
       if (!n) continue;
-      if (nth !== undefined) { if (n > nth && await loc.nth(nth).isVisible()) return loc.nth(nth); continue; }
+      if (nth !== undefined) { if (n > nth && await loc.nth(nth).isVisible()) return found(loc.nth(nth)); continue; }
       const visible = [];
       for (let i = 0; i < Math.min(n, 20) && visible.length < 2; i++) if (await loc.nth(i).isVisible().catch(() => false)) visible.push(i);
       if (visible.length) {
         // Several visible matches: use the first, but say so (add "nth" or a role to pick one deliberately).
         if (visible.length > 1) warnings?.push(`ambiguous target ${JSON.stringify(target0)}: ${n} matches, used the first visible one (add "nth" or a role)`);
-        return loc.nth(visible[0]);
+        return found(loc.nth(visible[0]));
       }
     }
-    if (Date.now() > until) throw new Error(`Target not found: ${JSON.stringify(target0)}`);
+    if (Date.now() > until) {
+      // Self-healing: what the element was last time (its fingerprint), then the closest name of the same role.
+      if (heal?.store && (!heal.check || checkHeals(heal.step, target0))) {
+        const h = await healTarget(root, target, { store: heal.store, role: heal.role }).catch(() => null);
+        if (h) {
+          const keep = target0 && typeof target0 === 'object' ? Object.fromEntries(Object.entries(target0).filter(([k]) => k === 'within' || k === 'frame')) : {};
+          const to = { ...keep, ...h.to };
+          heal.onHeal?.({ from: target0, to, via: h.via });
+          return found(h.locator, to);
+        }
+      }
+      throw new Error(`Target not found: ${JSON.stringify(target0)}`);
+    }
     // A known issue (a workaround's popup) may be what hides the target: deal with it, then look again.
     await onPoll?.();
     await sleep(250);
@@ -259,7 +298,7 @@ const isOn = el => el.isChecked().catch(e => {
   throw e;
 });
 
-async function verify(t, step, { timeout, warnings, onPoll }) {
+async function verify(t, step, { timeout, warnings, onPoll, heal }) {
   const page = t.page;
   const v = step.verify;
   const show = JSON.stringify(v);
@@ -280,7 +319,7 @@ async function verify(t, step, { timeout, warnings, onPoll }) {
     if (!r.ok) failCheck(`${show} is still visible (${r.seen} match(es)), expected hidden`);
     return;
   }
-  const el = await resolve(page, v, { timeout, warnings, onPoll }).catch(() => failCheck(`${show} is not on the page (${page.url()})`));
+  const el = await resolve(page, v, { timeout, warnings, onPoll, heal: heal && { ...heal, check: true, step } }).catch(() => failCheck(`${show} is not on the page (${page.url()})`));
   const conditions = [
     ['text', async () => textCheck(el, s => matches(step.text, s), String(step.text), nearOf(step)), `text containing "${step.text}"`],
     ['exactText', async () => { const want = String(step.exactText).replace(/\s+/g, ' ').trim(); return textCheck(el, s => s === want, want, nearOf(step)); }, `text "${step.exactText}"`],
@@ -429,7 +468,16 @@ export async function runStep(t, step0, { baseUrl, timeouts = {}, ready: readyCf
   // An optional step gives up sooner, so a miss doesn't stall the scene.
   const timeout = step.timeout ?? (step.optional ? timeouts.optional ?? 3000 : timeouts.action ?? 10000);
   const poll = !bare && t.workarounds?.any ? () => t.workarounds.checkpoint(t, { warnings }) : undefined;
-  const el = target => resolve(root ?? page, target, { timeout, warnings, onPoll: poll });
+  // Self-healing (src/locators.mjs): a run's targets are fingerprinted; one that isn't found is healed once, with a
+  // warning, and its report entry says so (aft heal <run> --apply writes it into the tour). Optional steps never heal:
+  // their target may rightly be absent.
+  const heal = t.locators && !bare && !step.optional ? { store: t.locators, onHeal: h => {
+    if (t.stepEntry) t.stepEntry.healed = h;
+    const msg = `healed target ${JSON.stringify(h.from)} → ${JSON.stringify(h.to)} (${h.via}): aft heal ${outDir ?? t.outDir ?? '<run folder>'} --apply writes it into the tour`;
+    warnings.push(msg);
+    log(msg);
+  } } : undefined;
+  const el = target => resolve(root ?? page, target, { timeout, warnings, onPoll: poll, heal });
   // Waits are recorded (timings.json "waits") so long ones can be trimmed from the video.
   const timed = async (reason, fn) => { const s0 = t.now?.(); const r = await fn(); if (s0 !== undefined) t.markWait?.(reason, s0, t.now()); return r; };
   const settled = p => timed('ready', () => settle(p, ready));
@@ -536,7 +584,7 @@ export async function runStep(t, step0, { baseUrl, timeouts = {}, ready: readyCf
     case 'waitFor': {
       const wait = step.timeout ?? timeouts.waitFor ?? 30000;
       const state = step.state ?? 'visible';
-      if (state === 'visible') { await timed('waitFor', () => resolve(page, step.waitFor, { timeout: wait, onPoll: poll })); break; }
+      if (state === 'visible') { await timed('waitFor', () => resolve(page, step.waitFor, { timeout: wait, onPoll: poll, heal })); break; }
       const r = await timed('waitFor', () => until(async () => {
         const { root, target } = await scope(page, step.waitFor, { timeout: 1000 });
         const counts = await Promise.all(candidates(root, target).map(c => c.count().catch(() => 0)));
@@ -547,7 +595,7 @@ export async function runStep(t, step0, { baseUrl, timeouts = {}, ready: readyCf
       if (!r.ok) throw new Error(`Timeout: ${JSON.stringify(step.waitFor)} didn't become ${state} within ${wait / 1000}s`);
       break;
     }
-    case 'verify': await verify(t, step, { timeout: step.timeout ?? timeouts.verify ?? 15000, warnings, onPoll: poll }); break;
+    case 'verify': await verify(t, step, { timeout: step.timeout ?? timeouts.verify ?? 15000, warnings, onPoll: poll, heal }); break;
     case 'capture': await capture(t, step, { timeout, warnings }); break;
     case 'pin': await pin(t, step, { timeout, warnings }); break;
     case 'wait': await sleep(Number(step.wait) * 1000); break;
@@ -688,6 +736,8 @@ export async function runSteps(t, steps, { baseUrl, onError = 'fail', unpaced = 
     // An off-camera step in a filmed scene: its time is cut from the video, and the narration's pacing skips it.
     const offStart = step.camera === false && !offCamera && t.current ? t.now() : null;
     const warnings = [];
+    // A healed target (runStep's onHeal) lands on this entry as "healed": { from, to, via }.
+    t.stepEntry = entry;
     // Attribution: browser errors and failing requests from now on belong to this step.
     t.stepKey = `${scene ?? 'setup'}#${index}`;
     t.stepScript = step.scriptStep ?? null;
@@ -760,10 +810,47 @@ function distance(a, b) {
   return d[a.length][b.length];
 }
 
+const closeness = (want, n) => (n.toLowerCase().includes(want) || want.includes(n.toLowerCase()) ? 0.1 : distance(want, n.toLowerCase()) / Math.max(want.length, n.length));
+
+/**
+ * suggest() with { role }: the close names of elements with that role first, then the rest (a self-healing locator
+ * looks for a renamed element of the same kind). The page's names come with their (explicit or implicit) role.
+ */
+async function sameRoleFirst(page, want, role) {
+  const named = await Promise.resolve().then(() => page.evaluate(() => {
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const roleOf = el => {
+      const tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') ?? '').toLowerCase();
+      if (el.getAttribute('role')) return el.getAttribute('role');
+      if (tag === 'button') return 'button';
+      if (tag === 'a' && el.hasAttribute('href')) return 'link';
+      if (tag === 'input') return ['button', 'submit', 'reset'].includes(type) ? 'button' : type === 'checkbox' ? 'checkbox' : type === 'radio' ? 'radio' : 'textbox';
+      if (tag === 'textarea') return 'textbox';
+      if (tag === 'select') return 'combobox';
+      if (/^h[1-6]$/.test(tag)) return 'heading';
+      return { th: 'columnheader', td: 'cell', li: 'listitem' }[tag] ?? null;
+    };
+    const out = [];
+    for (const el of document.querySelectorAll('a, button, [role], label, input, textarea, select, h1, h2, h3, h4, th, td, li, span'))
+      if (vis(el)) for (const v of [el.getAttribute('aria-label'), el.placeholder, el.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(el.type) ? el.value : null, el.innerText]) {
+        const s = (v ?? '').replace(/\s+/g, ' ').trim();
+        if (s && s.length <= 60) out.push({ s, r: roleOf(el) });
+      }
+    return out.slice(0, 1200);
+  })).catch(() => []);
+  const best = new Map();
+  for (const { s, r } of named ?? []) {
+    const x = { n: s, same: r === role ? 0 : 1, score: closeness(want, s) };
+    if (!best.has(s) || x.same < best.get(s).same) best.set(s, x);
+  }
+  return [...best.values()].filter(x => x.score < 0.5).sort((a, b) => a.same - b.same || a.score - b.score).slice(0, 3).map(x => x.n);
+}
+
 /** Up to three visible names on the page closest to a target that didn't resolve. */
-export async function suggest(page, target) {
+export async function suggest(page, target, { role } = {}) {
   const want = targetText(target).toLowerCase().trim();
   if (!want) return [];
+  if (role) return sameRoleFirst(page, want, role);
   const names = await page.evaluate(() => {
     const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
     const out = new Set();
