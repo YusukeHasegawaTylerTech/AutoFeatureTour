@@ -41,6 +41,9 @@ test('loadSession adds cookies and local storage, keeps the other ones and the v
   const recording = await t.finish();
   await t.browser.close();
   assert.ok(fs.statSync(recording).size > 0);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'timings.json'), 'utf8')).scenes.map(s => s.id), ['scene-01']);
-  assert.deepEqual(fs.readdirSync(dir).filter(f => f.endsWith('.webm')), ['recording.webm'], 'no stray helper-page video');
+  const timings = JSON.parse(fs.readFileSync(path.join(dir, 'timings.json'), 'utf8'));
+  assert.deepEqual(timings.scenes.map(s => s.id), ['scene-01']);
+  assert.equal(path.basename(recording), timings.recording);
+  assert.equal(path.basename(recording), timings.capture.kind === 'screencast' ? 'recording.mp4' : 'recording.webm');
+  assert.deepEqual(fs.readdirSync(dir).filter(f => /^page@.*\.webm$/.test(f)), [], 'no stray helper-page video');
 });
