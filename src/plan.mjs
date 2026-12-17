@@ -223,7 +223,10 @@ export function claude({ system, input, schema, cwd, model, resume, session = fa
     if (model) args.push('--model', model);
     if (resume) args.push('--resume', resume);
     // cwd is this run's own folder, clear of any project's CLAUDE.md; input goes over stdin.
-    const proc = spawn('claude', args, { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], shell: false });
+    // AFT_CLAUDE_STUB (tests only): a .mjs file run with node in place of claude, given the same arguments.
+    const stub = process.env.AFT_CLAUDE_STUB;
+    const [cmd, argv] = stub ? [process.execPath, [stub, ...args]] : ['claude', args];
+    const proc = spawn(cmd, argv, { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], shell: false });
     let out = '', err = '';
     proc.stdout.on('data', d => { out += d; });
     proc.stderr.on('data', d => { err += d; });
