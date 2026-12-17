@@ -15,10 +15,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { freePort } from './util.mjs';
 import { launchChromium } from './browser.mjs';
+import { TEMPLATE_NAMES, bindContext, expandSlide, templateTitle } from './slide-templates.mjs';
 
 export const SLIDE_SIZE = { width: 1920, height: 1080 };
-/** Content blocks, drawn in the order the slide lists them. */
-export const BLOCKS = ['body', 'bullets', 'code', 'table', 'columns', 'stats', 'flow', 'chart', 'callout', 'image'];
+/** Content blocks, drawn in the order the slide lists them ("images": resolved images, see src/slide-templates.mjs). */
+export const BLOCKS = ['body', 'bullets', 'code', 'table', 'columns', 'stats', 'flow', 'chart', 'callout', 'image', 'images'];
 export const TONES = ['ok', 'warn', 'bad', 'info'];
 
 /** Scenes that are slides (have "slide"); the rest are recorded in the browser (or off camera). */
@@ -57,6 +58,48 @@ export function slideImage(image, dir) {
   return abs;
 }
 
+/**
+ * An image's size in pixels, from its header: PNG, JPEG, GIF, WebP; an SVG's viewBox (else 1600×900). Throws for
+ * anything else.
+ */
+export function imageSize(file) {
+  const fd = fs.openSync(file, 'r');
+  let buf;
+  try {
+    buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 1 << 18));
+    fs.readSync(fd, buf, 0, buf.length, 0);
+  } finally { fs.closeSync(fd); }
+  const ascii = (a, b) => buf.toString('latin1', a, b);
+  if (buf.length >= 24 && buf[0] === 0x89 && ascii(1, 4) === 'PNG') return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  if (buf.length >= 10 && ascii(0, 4) === 'GIF8') return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) { i++; continue; }
+      const m = buf[i + 1];
+      if (m === 0xff) { i++; continue; }
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+      // Start of frame (not DHT C4, JPG C8, DAC CC): height, then width.
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+      i += 2 + buf.readUInt16BE(i + 2);
+    }
+    throw new Error(`${file}: no JPEG frame header found`);
+  }
+  if (buf.length >= 30 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') {
+    const chunk = ascii(12, 16);
+    if (chunk === 'VP8 ') return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    if (chunk === 'VP8L') { const b = buf.readUInt32LE(21); return { width: (b & 0x3fff) + 1, height: ((b >>> 14) & 0x3fff) + 1 }; }
+    if (chunk === 'VP8X') return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+    throw new Error(`${file}: unknown WebP chunk "${chunk}"`);
+  }
+  const text = buf.toString('utf8');
+  if (path.extname(file).toLowerCase() === '.svg' || /<svg[\s>]/i.test(text)) {
+    const m = text.match(/<svg\b[^>]*?\sviewBox\s*=\s*["']\s*[-\d.eE]+[\s,]+[-\d.eE]+[\s,]+([\d.eE]+)[\s,]+([\d.eE]+)/i);
+    return m && Number(m[1]) > 0 && Number(m[2]) > 0 ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1600, height: 900 };
+  }
+  throw new Error(`${file}: not a PNG, JPEG, GIF, WebP or SVG image`);
+}
+
 const THEMES = {
   dark: { bg: '#1b2a41', fg: '#f4f6fa', dim: '#a9b6c8', panel: '#24364f', line: '#3a4f6e', accent: '#5fb3f9', ok: '#4cc38a', warn: '#f2b84b', bad: '#f06c6c', info: '#5fb3f9' },
   light: { bg: '#f7f8fb', fg: '#1b2a41', dim: '#5a6b82', panel: '#e8ecf3', line: '#c9d2e0', accent: '#1f6fd1', ok: '#1f8a52', warn: '#b7791f', bad: '#c53030', info: '#1f6fd1' },
@@ -68,9 +111,97 @@ const CONNECTORS = { '+': '+', '=': '=', '→': '→', '->': '→', '&': '&amp;'
 let item = 0;
 const it = () => ` data-i="${item++}"`;
 
-function block(kind, v, { dir, reveal, caption }) {
+/** Ids of the SVG parts of one slide (images, filters, clips), unique within the page. */
+let uid = 0;
+const num = n => String(Math.round(n * 100) / 100);
+const dataUrl = file => `data:${MIME[path.extname(file).toLowerCase()] ?? 'image/png'};base64,${fs.readFileSync(file).toString('base64')}`;
+
+/** A label on an annotation: a filled tag above the box (below it when there is no room), in image units. */
+function tag(text, x, y, bottom, col, unit, vb, ink) {
+  const size = unit * 2.2, pad = size * 0.4, h = size * 1.5, w = String(text).length * size * 0.56 + pad * 2;
+  const top = y - h - unit * 0.8 >= vb[1] ? y - h - unit * 0.8 : bottom + unit * 0.8;
+  const lx = Math.max(vb[0], Math.min(x, vb[0] + vb[2] - w));
+  return `<rect x="${num(lx)}" y="${num(top)}" width="${num(w)}" height="${num(h)}" rx="${num(size * 0.25)}" fill="${col}"/>`
+    + `<text x="${num(lx + pad)}" y="${num(top + h / 2)}" font-size="${num(size)}" font-weight="600" fill="${ink}" dominant-baseline="central">${esc(text)}</text>`;
+}
+
+/** One annotation, drawn in the image's own pixels: box, arrow (pointing at the box from outside), marker, blur. */
+function annotation(a, { W, H, vb, unit, t, u, k, reveal, hasImage }) {
+  const col = (a.tone && t[a.tone]) || t.accent;
+  const ink = a.tone === 'warn' ? '#1b2a41' : '#ffffff';
+  const x = a.box.x * W, y = a.box.y * H, w = a.box.w * W, h = a.box.h * H;
+  const stroke = `stroke="${col}" stroke-width="6" vector-effect="non-scaling-stroke"`;
+  let g = '';
+  const label = a.label ? tag(a.label, x, y, y + h, col, unit, vb, ink) : '';
+  switch (a.style) {
+    case 'arrow': {
+      // From the side with more room, to the nearest corner of the box.
+      const cx = vb[0] + vb[2] / 2, cy = vb[1] + vb[3] / 2;
+      const dx = x + w / 2 <= cx ? 1 : -1, dy = y + h / 2 <= cy ? 1 : -1;
+      const ex = dx > 0 ? x + w : x, ey = dy > 0 ? y + h : y;
+      const len = Math.min(vb[2], vb[3]) * 0.18;
+      const sx = Math.max(vb[0], Math.min(vb[0] + vb[2], ex + dx * len)), sy = Math.max(vb[1], Math.min(vb[1] + vb[3], ey + dy * len * 0.7));
+      const ang = Math.atan2(ey - sy, ex - sx), head = unit * 2.6;
+      const p = d => `${num(ex - head * Math.cos(ang + d))},${num(ey - head * Math.sin(ang + d))}`;
+      g = `<line x1="${num(sx)}" y1="${num(sy)}" x2="${num(ex - head * 0.6 * Math.cos(ang))}" y2="${num(ey - head * 0.6 * Math.sin(ang))}" ${stroke} stroke-linecap="round"/>`
+        + `<polygon points="${num(ex)},${num(ey)} ${p(0.45)} ${p(-0.45)}" fill="${col}"/>`
+        + (a.label ? tag(a.label, sx - (dx < 0 ? 0 : unit * 4), sy + (dy > 0 ? 0 : unit * 3), sy + unit * 3, col, unit, vb, ink) : '');
+      break;
+    }
+    case 'marker': {
+      const r = unit * 2.4;
+      g = `<rect x="${num(x)}" y="${num(y)}" width="${num(w)}" height="${num(h)}" fill="none" stroke="${col}" stroke-width="3" stroke-dasharray="10 8" vector-effect="non-scaling-stroke"/>`
+        + `<circle cx="${num(x)}" cy="${num(y)}" r="${num(r)}" fill="${col}" stroke="#ffffff" stroke-width="3" vector-effect="non-scaling-stroke"/>`
+        + `<text x="${num(x)}" y="${num(y)}" font-size="${num(r * 1.15)}" font-weight="700" fill="${ink}" text-anchor="middle" dominant-baseline="central">${esc(a.n)}</text>`
+        + (a.label ? tag(a.label, x + r * 1.3, y + r, y + h, col, unit, vb, ink) : '');
+      break;
+    }
+    case 'blur':
+      g = `<clipPath id="cl${u}-${k}"><rect x="${num(x)}" y="${num(y)}" width="${num(w)}" height="${num(h)}"/></clipPath>`
+        + (hasImage ? `<g clip-path="url(#cl${u}-${k})"><use href="#im${u}" filter="url(#bl${u})"/></g>` : `<rect x="${num(x)}" y="${num(y)}" width="${num(w)}" height="${num(h)}" fill="${t.panel}"/>`) + label;
+      break;
+    default:
+      g = `<rect x="${num(x)}" y="${num(y)}" width="${num(w)}" height="${num(h)}" rx="${num(unit * 0.5)}" fill="none" ${stroke}/>${label}`;
+  }
+  return `<g class="ann ${a.style ?? 'box'}"${reveal ? it() : ''}>${g}</g>`;
+}
+
+/**
+ * One resolved image ({ file | placeholder, label, caption, fit, crop, zoom, annotations }) as a figure: an <svg> whose
+ * viewBox is the crop region in image pixels, the picture embedded, annotations drawn over it, a zoom inset.
+ */
+function shot(img, { t, reveal }) {
+  const u = uid++;
+  const r = reveal ? it() : '';
+  const { width: W, height: H } = img.file ? imageSize(img.file) : { width: 1600, height: 900 };
+  const c = img.crop ?? { x: 0, y: 0, w: 1, h: 1 };
+  const vb = [c.x * W, c.y * H, c.w * W, c.h * H];
+  const unit = Math.hypot(vb[2], vb[3]) / 115;
+  const par = `xMidYMid ${img.fit === 'cover' ? 'slice' : 'meet'}`;
+  const pic = img.file ? `<image id="im${u}" href="${dataUrl(img.file)}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="none"/>`
+    : `<rect x="0" y="0" width="${W}" height="${H}" fill="${t.panel}" stroke="${t.line}" stroke-width="4" stroke-dasharray="16 12" vector-effect="non-scaling-stroke"/>`
+      + `<text x="${W / 2}" y="${H / 2}" font-size="${num(H * 0.05)}" fill="${t.dim}" text-anchor="middle" dominant-baseline="central">${esc(img.placeholder ?? 'image')}</text>`;
+  const anns = (img.annotations ?? []).filter(a => a?.box).map((a, k) => annotation({ ...a, n: a.n ?? k + 1 }, { W, H, vb, unit, t, u, k, reveal, hasImage: !!img.file })).join('');
+  const blur = (img.annotations ?? []).some(a => a?.style === 'blur') ? `<filter id="bl${u}"><feGaussianBlur stdDeviation="${num(unit * 1.4)}"/></filter>` : '';
+  const z = img.zoom;
+  const zoomArea = z ? `<rect x="${num(z.x * W)}" y="${num(z.y * H)}" width="${num(z.w * W)}" height="${num(z.h * H)}" fill="none" stroke="${t.accent}" stroke-width="3" stroke-dasharray="10 8" vector-effect="non-scaling-stroke"/>` : '';
+  const za = z ? (z.w * W) / (z.h * H) : 1;
+  const inset = z ? `<svg class="zoom" viewBox="${num(z.x * W)} ${num(z.y * H)} ${num(z.w * W)} ${num(z.h * H)}" preserveAspectRatio="xMidYMid meet" style="width: ${num(Math.min(36, 36 * za * 0.6))}%; aspect-ratio: ${num(za)}"><use href="#im${u}"/><use href="#an${u}"/></svg>` : '';
+  // Contain: the frame is the picture's own shape, as large as the cell allows beside its label and caption.
+  const extra = (img.label ? 56 : 0) + (img.caption ? 56 : 0);
+  return `<figure class="shot${img.fit === 'cover' ? ' cover' : ''}${img.file ? '' : ' placeholder'}" style="--r: ${num(vb[2] / vb[3])}; --extra: ${extra}px"${r}>${img.label ? `<div class="label">${inline(img.label)}</div>` : ''}<div class="frame">`
+    + `<svg class="pic" viewBox="${num(vb[0])} ${num(vb[1])} ${num(vb[2])} ${num(vb[3])}" preserveAspectRatio="${par}">${blur ? `<defs>${blur}</defs>` : ''}${pic}${zoomArea}<g id="an${u}">${anns}</g></svg>${inset}</div>`
+    + `${img.caption ? `<figcaption>${inline(img.caption)}</figcaption>` : ''}</figure>`;
+}
+
+function block(kind, v, { dir, reveal, caption, theme }) {
   const r = reveal ? it : () => '';
   switch (kind) {
+    // Resolved images (expandSlide); a file written as is is taken relative to the tour, a missing one is a frame.
+    case 'images': return `<div class="shots n${v.length}">${v.map(x => (typeof x === 'string' ? { file: x } : x)).map(x => {
+      const file = x.file ? path.resolve(dir, x.file) : null;
+      return file && !fs.existsSync(file) ? { ...x, file: null, placeholder: `${path.basename(file)} not found` } : { ...x, file, placeholder: x.placeholder ?? (x.capture ? 'capture (taken during the run)' : x.still != null ? `still of scene ${x.still}` : undefined) };
+    }).map(img => shot(img, { t: theme, reveal })).join('')}</div>`;
     case 'body': return `<div class="body">${String(v).split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => `<p${r()}>${inline(p).replace(/\n/g, '<br>')}</p>`).join('')}</div>`;
     case 'bullets': return `<ul>${v.map(toned).map(b => `<li class="${b.tone ?? ''}"${r()}>${inline(b.text)}</li>`).join('')}</ul>`;
     // Comments (// … and # … to the end of a line) are dimmed.
@@ -99,7 +230,7 @@ function block(kind, v, { dir, reveal, caption }) {
       return `<div class="flow">${out.join('')}</div>`;
     }
     case 'callout': { const c = typeof v === 'string' ? { text: v } : v; return `<div class="callout ${c.tone ?? glyphTone(c.text) ?? 'info'}"${r()}>${inline(bare(c.text))}</div>`; }
-    case 'image': { const f = slideImage(v, dir); return `<figure class="img"${r()}><img src="data:${MIME[path.extname(f).toLowerCase()]};base64,${fs.readFileSync(f).toString('base64')}">${caption ? `<figcaption>${inline(caption)}</figcaption>` : ''}</figure>`; }
+    case 'image': { if (v && typeof v === 'object') return block('images', [{ ...v, caption: v.caption ?? caption }], { dir, reveal, caption, theme }); const f = slideImage(v, dir); return `<figure class="img"${r()}><img src="data:${MIME[path.extname(f).toLowerCase()]};base64,${fs.readFileSync(f).toString('base64')}">${caption ? `<figcaption>${inline(caption)}</figcaption>` : ''}</figure>`; }
     case 'chart': {
       // Horizontal bars, scaled to the largest value (or "max").
       const max = v.max ?? (Math.max(...v.bars.map(b => b.value), 0) || 1);
@@ -112,24 +243,59 @@ function block(kind, v, { dir, reveal, caption }) {
 }
 
 /** The HTML of one slide (1920×1080). scene: { number, title, slide }; style: the tour's (and platform's) "slides". */
+const FAMILY = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
+const FONT_FILES = { '.woff2': ['font/woff2', 'woff2'], '.woff': ['font/woff', 'woff'], '.ttf': ['font/ttf', 'truetype'], '.otf': ['font/otf', 'opentype'] };
+
+/** style.font: a CSS family list, or a font file (relative to dir) embedded with @font-face. → { family, face } */
+function fontOf(font, dir) {
+  if (!font) return { family: FAMILY, face: '' };
+  const kind = FONT_FILES[path.extname(String(font)).toLowerCase()];
+  if (kind) {
+    const file = path.resolve(dir, font);
+    if (!fs.existsSync(file)) return { family: FAMILY, face: '' };
+    return { family: `"AFT Brand", ${FAMILY}`, face: `@font-face { font-family: "AFT Brand"; src: url(data:${kind[0]};base64,${fs.readFileSync(file).toString('base64')}) format("${kind[1]}"); }` };
+  }
+  return { family: `${String(font).replace(/[<>{};]/g, '')}, ${FAMILY}`, face: '' };
+}
+
+/** style.logo: an image (absolute, or relative to dir), inlined; '' when there is none. */
+function logoOf(logo, dir) {
+  if (!logo) return '';
+  const file = path.resolve(dir, logo);
+  if (!fs.existsSync(file) || !MIME[path.extname(file).toLowerCase()]) return '';
+  return `<img class="logo" alt="" src="${dataUrl(file)}">`;
+}
+
+/**
+ * The HTML of one slide (1920×1080). scene: { number, title, slide }; style: the tour's (and platform's) "slides":
+ * theme, accent, footer, logo, font. A slide expanded from a template (src/slide-templates.mjs) has "layout" and
+ * resolved "images"; a slide of blocks draws them as written.
+ */
 export function slideHtml({ number, title, slide }, { dir = '.', style = {}, total } = {}) {
   const s = slide === true ? {} : slide;
+  style ??= {};
   const theme = { ...THEMES[(s.theme ?? style.theme) === 'light' ? 'light' : 'dark'] };
   const accent = s.accent ?? style.accent;
   if (accent) theme.accent = accent;
   item = 0;
+  uid = 0;
+  const layout = s.layout && /^[a-z-]+$/.test(s.layout) ? s.layout : null;
   // Blocks in the order they are written in the slide; an image beside text when it comes last and there is text.
   const kinds = Object.keys(s).filter(k => BLOCKS.includes(k) && s[k] != null && !(Array.isArray(s[k]) && !s[k].length));
-  const side = kinds.at(-1) === 'image' && kinds.length > 1 && s.imageSide !== false;
-  const html = kinds.filter(k => !(side && k === 'image')).map(k => block(k, s[k], { dir, reveal: !!s.reveal, caption: s.caption })).join('');
+  const side = !layout && ['image', 'images'].includes(kinds.at(-1)) && kinds.length > 1 && s.imageSide !== false;
+  const opts = { dir, reveal: !!s.reveal, caption: s.caption, theme };
+  const html = kinds.slice(0, side ? -1 : undefined).map(k => block(k, s[k], opts)).join('');
   const titleOnly = !kinds.length;
-  const content = side ? `<div class="split"><div class="text">${html}</div>${block('image', s.image, { dir, reveal: !!s.reveal, caption: s.caption })}</div>` : `<div class="text">${html}</div>`;
+  const content = side ? `<div class="split"><div class="text">${html}</div>${block(kinds.at(-1), s[kinds.at(-1)], opts)}</div>` : `<div class="text">${html}</div>`;
   const t = theme;
+  const font = fontOf(style.font, dir);
+  const logo = logoOf(style.logo, dir);
   return `<!doctype html><html><head><meta charset="utf-8"><style>
+  ${font.face}
   * { box-sizing: border-box; margin: 0; }
   html, body { width: ${SLIDE_SIZE.width}px; height: ${SLIDE_SIZE.height}px; overflow: hidden; }
-  body { background: ${t.bg}; color: ${t.fg}; font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-         padding: 96px 140px 72px; display: flex; flex-direction: column; }
+  body { background: ${t.bg}; color: ${t.fg}; font-family: ${font.family};
+         padding: 96px 140px 72px; display: flex; flex-direction: column; position: relative; }
   .bar { width: 120px; height: 10px; background: ${t.accent}; border-radius: 5px; margin-bottom: 32px; }
   .kicker { font-size: 30px; letter-spacing: 0.08em; text-transform: uppercase; color: ${t.accent}; font-weight: 600; margin-bottom: 14px; }
   h1 { font-size: ${titleOnly ? 100 : 70}px; font-weight: 650; line-height: 1.12; letter-spacing: -0.01em; }
@@ -174,7 +340,34 @@ export function slideHtml({ number, title, slide }, { dir = '.', style = {}, tot
   footer .note { flex: 1; min-width: 0; } footer .page { white-space: nowrap; }
   body.title { justify-content: center; } body.title main { display: none; }
   body.title footer { position: absolute; left: 140px; right: 140px; bottom: 72px; margin: 0; }
-</style></head><body class="${[titleOnly && 'title', s.dim && 'dim'].filter(Boolean).join(' ')}">
+  .split > .shots { flex: 0 0 44%; }
+  .shots { flex: 1; min-height: 0; display: grid; gap: 36px; --cols: 1; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+  .shots.n2, .shots.n4 { --cols: 2; } .shots.n3, .shots.n5, .shots.n6 { --cols: 3; }
+  .shot { container-type: size; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 0; margin: 0; gap: 14px; }
+  .shot .frame { position: relative; flex: none; width: min(100cqw, calc((100cqh - var(--extra)) * var(--r))); aspect-ratio: var(--r); }
+  .shot.cover .frame { flex: 1; width: 100%; aspect-ratio: auto; min-height: 0; }
+  .shot .label, .shot figcaption { max-width: 100%; }
+  .shot figcaption { align-self: stretch; }
+  .shot svg.pic { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .shot .label { font-size: 30px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: ${t.accent}; }
+  .shot figcaption { font-size: 28px; color: ${t.dim}; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .shot svg text { font-family: ${font.family}; }
+  .shot .zoom { position: absolute; right: 18px; bottom: 18px; box-sizing: content-box; background: ${t.bg}; border: 6px solid ${t.accent}; border-radius: 12px; box-shadow: 0 10px 40px #0008; }
+  .logo { position: absolute; top: 72px; right: 120px; height: 64px; max-width: 360px; object-fit: contain; }
+  body.t-title .logo, body.t-closing .logo { height: 120px; max-width: 520px; top: 84px; }
+  body.t-title .kicker { font-size: 36px; } body.t-title h1 { font-size: 108px; } body.t-title .sub { font-size: 46px; }
+  body.t-section { justify-content: center; } body.t-section .bar { width: 220px; } body.t-section h1 { font-size: 112px; }
+  body.t-criteria td:first-child, body.t-results td:first-child { width: 80px; color: ${t.accent}; font-weight: 700; }
+  body.t-criteria td:nth-child(3), body.t-results td:nth-child(3) { white-space: nowrap; text-align: right; padding-right: 0; }
+  body.t-results .stat:first-child { flex: 2.2; } body.t-results .stat:first-child .value { font-size: 60px; white-space: normal; }
+  body.t-results .text { gap: 40px; }
+  body.t-closing main { align-items: center; } body.t-closing .callout { font-size: 54px; padding: 40px 48px; }
+  body.t-closing .body { font-size: 40px; color: ${t.dim}; }
+  body.t-how-to .shots.n4 { --cols: 4; }
+  body.t-how-to .shot .label { align-self: flex-start; width: 60px; height: 60px; border-radius: 50%; background: ${t.accent}; color: ${t.bg}; display: flex; align-items: center; justify-content: center; letter-spacing: 0; }
+  body.t-how-to .shot figcaption { text-align: left; font-size: 30px; color: ${t.fg}; }
+  body.t-before-after .shot .label { font-size: 36px; }
+</style></head><body class="${[titleOnly && 'title', s.dim && 'dim', layout && `t-${layout}`].filter(Boolean).join(' ')}">${logo}
 <div class="bar"></div>${s.kicker ? `<div class="kicker">${inline(s.kicker)}</div>` : ''}<h1>${inline(s.heading ?? title)}</h1>${s.subtitle ? `<div class="sub">${inline(s.subtitle)}</div>` : ''}
 <main>${titleOnly ? '' : content}</main>
 <footer><span class="note">${[style.footer, s.note].filter(Boolean).map(inline).join(' · ')}</span><span class="page">${number}${total ? ` / ${total}` : ''}</span></footer>
@@ -215,32 +408,7 @@ export async function renderSlides(scenes, { outDir, dir, style, log = () => {},
     await page.route('**/*', r => r.abort());
     for (const s of todo) {
       await page.setContent(slideHtml(s, { dir, style, total: total ?? scenes.length }), { waitUntil: 'load' });
-      const fit = await page.evaluate(() => {
-        // Big numbers shrink to fit their tile (down to half size); a value still too wide is reported.
-        const values = [...document.querySelectorAll('.stat .value')];
-        const tooWide = [];
-        for (const v of values) {
-          let size = parseFloat(getComputedStyle(v).fontSize);
-          const min = size / 2;
-          while (v.scrollWidth > v.clientWidth + 1 && size > min) { size -= 2; v.style.fontSize = `${size}px`; }
-          if (v.scrollWidth > v.clientWidth + 1) tooWide.push(v.textContent);
-        }
-        const lines = el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight || '1'));
-        const m = document.querySelector('main'), f = document.querySelector('footer .note'), h = document.querySelector('h1');
-        const over = el => !!el && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2);
-        return { main: over(m) || [...(m?.querySelectorAll('*') ?? [])].some(e => e.getBoundingClientRect().bottom > m.getBoundingClientRect().bottom + 2),
-          footer: !!f && f.getBoundingClientRect().height > 40, tooWide,
-          labels: [...document.querySelectorAll('.stat .label')].filter(l => l.textContent && lines(l) > 2).map(l => l.textContent),
-          heading: !!h && lines(h) > 2 };
-      });
-      // An image written before the text is a block of its own (full width); written last, it sits beside the text.
-      const kinds = Object.keys(s.slide).filter(k => BLOCKS.includes(k));
-      const imageFirst = kinds.includes('image') && kinds.at(-1) !== 'image';
-      if (fit.main) warnings.push(`${s.id}: the slide's content doesn't fit (${imageFirst ? 'the image comes before the text, so it takes the full width: write it last to put it beside the text; or ' : ''}shorten it, or split the scene)`);
-      if (fit.footer) warnings.push(`${s.id}: the footer note wraps; "note" is small print (a source, a date): use "callout" for a takeaway`);
-      for (const v of fit.tooWide) warnings.push(`${s.id}: the stat "${v}" doesn't fit its tile even at half size (shorten it, or use fewer stats)`);
-      for (const l of fit.labels) warnings.push(`${s.id}: the stat label "${l}" runs over two lines (shorten it)`);
-      if (fit.heading) warnings.push(`${s.id}: the heading runs over two lines (shorten it, or move part of it to "kicker" or "subtitle")`);
+      warnings.push(...await fitWarnings(page, s));
       const file = path.join(slidesDir, `${s.id}.png`);
       await page.screenshot({ path: file });
       files[s.id] = file;
@@ -267,6 +435,116 @@ export async function renderSlides(scenes, { outDir, dir, style, log = () => {},
   } finally { await browser.close(); }
   log(`slides: ${todo.length} drawn${warnings.length ? ` (${warnings.length} warning(s))` : ''}`);
   return { files, frames, warnings };
+}
+
+/** How many images a layout holds at most. */
+const MAX_IMAGES = { gallery: 4, 'before-after': 2 };
+
+/** What doesn't fit on the slide the page shows (stats shrink to fit first). s: { id, slide }. */
+async function fitWarnings(page, s) {
+  const warnings = [];
+  const fit = await page.evaluate(() => {
+    // Big numbers shrink to fit their tile (down to half size); a value still too wide is reported.
+    const values = [...document.querySelectorAll('.stat .value')];
+    const tooWide = [];
+    for (const v of values) {
+      let size = parseFloat(getComputedStyle(v).fontSize);
+      const min = size / 2;
+      while (v.scrollWidth > v.clientWidth + 1 && size > min) { size -= 2; v.style.fontSize = `${size}px`; }
+      if (v.scrollWidth > v.clientWidth + 1) tooWide.push(v.textContent);
+    }
+    const lines = el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight || '1'));
+    const m = document.querySelector('main'), f = document.querySelector('footer .note'), h = document.querySelector('h1');
+    const over = el => !!el && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2);
+    // Inside an image's <svg> the picture may reach past its frame (fit: cover): the svg clips it.
+    const parts = [...(m?.querySelectorAll('*') ?? [])].filter(e => !e.closest('svg'));
+    const frames = [...document.querySelectorAll('.shot .frame')];
+    return { main: over(m) || parts.some(e => e.getBoundingClientRect().bottom > m.getBoundingClientRect().bottom + 2),
+      footer: !!f && f.getBoundingClientRect().height > 40, tooWide,
+      labels: [...document.querySelectorAll('.stat .label')].filter(l => l.textContent && lines(l) > 2).map(l => l.textContent),
+      heading: !!h && lines(h) > 2,
+      images: frames.length, small: frames.some(x => x.getBoundingClientRect().height < 240),
+      captions: [...document.querySelectorAll('.shot figcaption, .shot .label')].some(c => c.scrollWidth > c.clientWidth + 1) };
+  });
+  // An image written before the text is a block of its own (full width); written last, it sits beside the text.
+  const kinds = Object.keys(s.slide).filter(k => BLOCKS.includes(k));
+  const imageFirst = kinds.includes('image') && kinds.at(-1) !== 'image';
+  const layout = s.slide.layout;
+  const max = MAX_IMAGES[layout];
+  const shots = max && (fit.images > max || fit.small || fit.captions);
+  if (fit.main && !shots) warnings.push(`${s.id}: the slide's content doesn't fit (${imageFirst ? 'the image comes before the text, so it takes the full width: write it last to put it beside the text; or ' : ''}shorten it, or split the scene)`);
+  if (shots) {
+    const n = fit.images;
+    warnings.push(`${s.id}: the ${layout} doesn't fit (${n} image${n === 1 ? '' : 's'}: ${n > max ? `use at most ${max}, or shorter captions` : fit.small ? `they would be under 240 px tall: use fewer, or less text around them` : 'use shorter captions or labels'})`);
+  }
+  if (fit.footer) warnings.push(`${s.id}: the footer note wraps; "note" is small print (a source, a date): use "callout" for a takeaway`);
+  for (const v of fit.tooWide) warnings.push(`${s.id}: the stat "${v}" doesn't fit its tile even at half size (shorten it, or use fewer stats)`);
+  for (const l of fit.labels) warnings.push(`${s.id}: the stat label "${l}" runs over two lines (shorten it)`);
+  if (fit.heading) warnings.push(`${s.id}: the heading runs over two lines (shorten it, or move part of it to "kicker" or "subtitle")`);
+  return warnings;
+}
+
+// ---- One slide, now: the editor's preview -------------------------------------------------------------------------
+
+/** One warm Chromium for previews, closed after a minute without one. */
+let preview = null;
+let previewQueue = Promise.resolve();
+const PREVIEW_IDLE_MS = 60000;
+
+async function previewPage() {
+  if (preview && !preview.browser.isConnected()) preview = null;
+  if (!preview) {
+    const browser = await launchChromium({ headless: true });
+    const page = await browser.newPage({ viewport: SLIDE_SIZE });
+    await page.route('**/*', r => r.abort());
+    preview = { browser, page, timer: null };
+  }
+  clearTimeout(preview.timer);
+  preview.timer = setTimeout(() => { closePreview().catch(() => {}); }, PREVIEW_IDLE_MS);
+  preview.timer.unref?.();
+  return preview.page;
+}
+
+/** Closes the preview browser (if one is open). */
+export async function closePreview() {
+  const p = preview;
+  preview = null;
+  if (!p) return;
+  clearTimeout(p.timer);
+  await p.browser.close().catch(() => {});
+}
+
+const sceneId = i => `scene-${String(i + 1).padStart(2, '0')}`;
+
+/**
+ * One slide drawn now, for the editor: the scene (shared slides resolved), bound with a lenient context from the tour
+ * (its story, name and platform, today's date, no report: missing values show as ‹key›, missing images as frames).
+ * tour: the raw tour document; number: the scene's 1-based position. → { png, warnings, narration, title }.
+ */
+export async function previewSlide(scene, { tour = {}, dir = '.', platformDir, style, number = 1, total = 1 } = {}) {
+  const sc = structuredClone(scene ?? {});
+  if (!isSlide(sc)) throw new Error('not a slide scene (it has no "slide")');
+  resolveSlideUses([sc], { dir, platformDir });
+  if (sc.slide?.template && !sc.title) sc.title = templateTitle(sc.slide.template, sc.slide);
+  const scenes = (tour.scenes ?? []).map((s, i) => ({ id: sceneId(i), number: i + 1, written: i + 1, title: s.title ?? (s.slide?.template ? templateTitle(s.slide.template, s.slide) : ''),
+    slide: s.slide, offCamera: s.camera === false, browser: !isSlide(s) }));
+  const ctx = bindContext({ story: tour.story ?? null, tour: { name: tour.name ?? null, platform: tour.platform ?? null }, run: { date: new Date().toISOString().slice(0, 10) },
+    scenes, report: null, stills: {}, captures: {}, lenient: true });
+  const id = sceneId(number - 1);
+  const ex = expandSlide({ ...sc, id, number }, ctx, { dir });
+  const s = { id, number, title: ex.title, narration: ex.narration, slide: ex.slide };
+  const html = slideHtml(s, { dir, style: style ?? tour.slides ?? {}, total });
+  const run = async () => {
+    const page = await previewPage();
+    await page.setContent(html, { waitUntil: 'load' });
+    const warnings = await fitWarnings(page, s);
+    const png = await page.screenshot();
+    return { png, warnings, narration: ex.narration, title: ex.title };
+  };
+  // One page: previews take turns.
+  const p = previewQueue.then(run, run);
+  previewQueue = p.catch(() => {});
+  return p;
 }
 
 /** A contact sheet of the drawn slides (slides/index.html), for a quick look at the whole deck. */
@@ -327,8 +605,10 @@ const sentencesOf = p => plain(p).split(/(?<=[.!?])\s+(?=[A-Z0-9"“(])/).filter
 /** A short scene title from a heading: the part before ":" or " — " (reports and captions use it). */
 const shortTitle = h => { const p = plain(h).split(/\s*(?::|\s[—–-]\s)\s*/)[0]; return p.length >= 3 ? p : plain(h); };
 const SAY = /^\s*(?:say|narration)\s*:\s*/i;
-/** Per-slide directive lines (never shown): Reveal:, Hold:, Note:, Use:, Theme:, Accent:. */
-const DIRECTIVE = /^\s*(reveal|hold|note|use|theme|accent|layout|url|voice|rate|platform)\s*:\s*(.*)$/i;
+/** Per-slide directive lines (never shown): Reveal:, Hold:, Note:, Use:, Theme:, Accent:, Template:. */
+const DIRECTIVE = /^\s*(reveal|hold|note|use|theme|accent|layout|url|voice|rate|platform|template)\s*:\s*(.*)$/i;
+/** A line of two or more images: "![Before](a.png) ![After](b.png)". */
+const IMAGE_ROW = /^\s*(?:!\[[^\]]*\]\([^)\s]+[^)]*\)\s*){2,}$/;
 /** "Voice: Zira" / "Rate: 2" (a section, or the front matter) → { voice, rate }. */
 const voiceOf = d => ({ ...(d.voice ? { voice: d.voice } : {}), ...(d.rate !== undefined && d.rate !== '' && Number.isFinite(Number(d.rate)) ? { rate: Number(d.rate) } : {}) });
 
@@ -533,6 +813,12 @@ export function outline(markdown, { dir = '.', maxScenes } = {}) {
       if (d) { flush(); saying = false; directives[d[1].toLowerCase()] = d[2].trim(); continue; }
       if (saying && l.trim() && !/^\s*([-*+]|\d+[.)]|>|\||!\[)/.test(l)) { say.push(l.trim()); continue; }
       saying = false;
+      if (IMAGE_ROW.test(l)) {
+        flush();
+        const list = [...l.matchAll(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g)].filter(m => !/^[a-z]+:/i.test(m[2])).map(m => ({ file: m[2], label: m[1].trim() }));
+        if (list.length) parts.push({ kind: 'images', value: list });
+        continue;
+      }
       const img = l.match(/^\s*!\[([^\]]*)\]\(([^)\s]+)[^)]*\)\s*$/);
       if (img) { flush(); if (!/^[a-z]+:/i.test(img[2])) parts.push({ kind: 'image', value: img[2], caption: img[1].trim() }); continue; }
       if (/^\s*\|/.test(l)) { if (para.length || quote.length) flush(); table.push(l); continue; }
@@ -580,6 +866,11 @@ export function outline(markdown, { dir = '.', maxScenes } = {}) {
         v = path.resolve(dir, v);
         if (p.caption) slide.caption = p.caption;
       }
+      if (p.kind === 'images') {
+        // Files that are there, made absolute; with "Template: before-after", the first two are its two sides.
+        v = v.filter(x => fs.existsSync(path.resolve(dir, x.file))).map(x => ({ file: path.resolve(dir, x.file), ...(x.label ? { label: x.label } : {}) }));
+        if (!v.length || slide.images) continue;
+      }
       if (p.kind === 'code') v = v.split('\n').slice(0, 14).join('\n');
       if (p.kind === 'bullets') v = v.slice(0, 8);
       if (p.kind === 'findings') {
@@ -622,10 +913,13 @@ export function outline(markdown, { dir = '.', maxScenes } = {}) {
     if (directives.note) slide.note = directives.note;
     if (directives.theme) slide.theme = directives.theme.toLowerCase() === 'light' ? 'light' : 'dark';
     if (directives.accent) slide.accent = directives.accent;
+    // "Template: criteria": a standard slide (src/slide-templates.mjs); an unknown name stays as written, for
+    // validate to report.
+    if (directives.template) { const name = directives.template.trim(); slide.template = TEMPLATE_NAMES.includes(name.toLowerCase()) ? name.toLowerCase() : name; }
     // Spoken: the Say lines, else the prose and points as written.
     let narration;
     if (say.length) { narration = say.join(' '); said = true; }
-    else if (directives.use) narration = undefined; // the shared slide's narration
+    else if (directives.use || directives.template) narration = undefined; // the shared slide's, or the template's
     else narration = [slide.subtitle, ...parts.filter(p => p.kind === 'body' || p.kind === 'callout').map(p => plain(p.value)),
       ...(b ?? []).map(x => plain(x).replace(/[.;:]?$/, '.'))].filter(Boolean).join(' ') || heading;
     const title = sec.title ? (split ? 'Overview' : shortTitle(heading)) : split ? plain(split[1]) : shortTitle(heading);
@@ -711,7 +1005,9 @@ export function resolveSlideUses(scenes, { dir, platformDir }) {
     try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Error(`${file}: not valid JSON (${e.message})`); }
     const shared = doc.slide ?? doc;
     delete shared.$schema;
-    if (shared.image) shared.image = path.resolve(path.dirname(file), shared.image);
+    const rel = im => (typeof im === 'string' ? path.resolve(path.dirname(file), im) : im?.file ? { ...im, file: path.resolve(path.dirname(file), im.file) } : im);
+    if (shared.image) shared.image = rel(shared.image);
+    if (Array.isArray(shared.images)) shared.images = shared.images.map(rel);
     const { use: _u, ...own } = s.slide;
     s.slide = { ...shared, ...own };
     if (!s.title) s.title = doc.title ?? path.basename(file, '.json');
