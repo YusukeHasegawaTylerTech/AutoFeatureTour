@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { duration, writeSilentWav } from './render.mjs';
+import { wavSeconds, writeSilentWav } from './render.mjs';
 import { run } from './util.mjs';
 import { homeRoot } from './home.mjs';
 
@@ -24,30 +24,66 @@ export const defaultProvider = () => (process.platform === 'win32' ? 'sapi' : 's
 export const estimateSeconds = text => Math.max(2, text.split(/\s+/).filter(Boolean).length / 2.5);
 
 /**
- * Says text into wav (48 kHz mono). Returns { words: [{ start, char, length }] }: when each word starts (seconds into
- * the wav) and where it is in text, for captions that follow the voice. SAPI reports them; for the silent provider they
- * are spread over the estimated length by word length, with a pause after punctuation.
+ * Says text into wav. Returns { words: [{ start, char, length }] }: when each word starts (seconds into the wav) and
+ * where it is in text, for captions that follow the voice. One narration: speakMany([item])[0].
  */
-export async function speak({ text, wav, voice, rate = 0, provider = defaultProvider() }) {
+export async function speak({ provider, ...item }) {
+  return (await speakMany([item], provider ? { provider } : {}))[0];
+}
+
+/**
+ * The jobs file tts-sapi.ps1 -Jobs reads, for items [{ text, wav, voice, rate }]: jobs [{ text (the .txt file), wav,
+ * words, voice, rate }] and files { jobs, texts: [{ file, text }], words: [] }, each beside its own wav (inside the
+ * run's folder), the jobs file beside the first one. Pure: writes nothing.
+ */
+export function sapiJobs(items) {
+  const jobs = items.map(({ wav, voice, rate }) => ({
+    text: `${wav}.txt`, wav, words: `${wav}.words.json`, ...(voice ? { voice } : {}), rate: Number(rate) || 0 }));
+  return {
+    jobs,
+    files: {
+      jobs: items.length ? `${items[0].wav}.jobs.json` : null,
+      texts: items.map((it, i) => ({ file: jobs[i].text, text: it.text })),
+      words: jobs.map(j => j.words),
+    },
+  };
+}
+
+/**
+ * Says each item ({ text, wav, voice, rate }) into its wav; results ({ words }) in the same order. SAPI: one
+ * PowerShell for all of them, each wav written as 48 kHz 16-bit mono directly, and its word times (SAPI reports
+ * them). Piper: one after another through the helper, at the voice's own sample rate. Silent: 48 kHz silence as long
+ * as the narration would take, the words spread over it by length, with a pause after punctuation. A wav may come at
+ * any sample rate: its consumers (wavSeconds, the encode) read it from the header.
+ */
+export async function speakMany(items, { provider = defaultProvider() } = {}) {
+  if (!PROVIDERS.includes(provider)) throw new Error(`Unknown speech provider "${provider}" (${PROVIDERS.join(', ')})`);
+  if (!items?.length) return [];
   if (provider === 'silent') {
-    const seconds = estimateSeconds(text);
-    writeSilentWav(wav, seconds);
-    return { words: estimateWords(text, seconds) };
+    return items.map(({ text, wav }) => {
+      const seconds = estimateSeconds(text);
+      writeSilentWav(wav, seconds);
+      return { words: estimateWords(text, seconds) };
+    });
   }
-  if (provider === 'piper') return speakPiper({ text, wav, voice, rate });
-  if (provider !== 'sapi') throw new Error(`Unknown speech provider "${provider}" (${PROVIDERS.join(', ')})`);
+  if (provider === 'piper') {
+    const out = [];
+    for (const item of items) out.push(await speakPiper(item));
+    return out;
+  }
   if (process.platform !== 'win32') throw new Error('The sapi speech provider needs Windows; use --speech silent');
-  // Next to the wav, inside this run's own folder.
-  const textFile = `${wav}.txt`, native = `${wav}.voice.wav`, wordsFile = `${wav}.words.json`;
-  fs.writeFileSync(textFile, text, 'utf8');
+  const { jobs, files } = sapiJobs(items);
   try {
-    await ps(['-TextFile', textFile, '-Wav', native, '-Words', wordsFile, '-Rate', String(rate), ...(voice ? ['-Voice', voice] : [])]);
-    await run('ffmpeg', ['-y', '-v', 'error', '-i', native, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', wav]);
-    let said = null;
-    try { said = JSON.parse(fs.readFileSync(wordsFile, 'utf8').replace(/^﻿/, '')); } catch { /* no word times: captions spread the words evenly */ }
-    return { words: sapiWords(text, said, await duration(native)) };
+    for (const t of files.texts) fs.writeFileSync(t.file, t.text, 'utf8');
+    fs.writeFileSync(files.jobs, JSON.stringify(jobs), 'utf8');
+    await ps(['-Jobs', files.jobs]);
+    return items.map(({ text, wav }, i) => {
+      let said = null;
+      try { said = JSON.parse(fs.readFileSync(jobs[i].words, 'utf8').replace(/^\uFEFF/, '')); } catch { /* no word times: captions spread the words evenly */ }
+      return { words: sapiWords(text, said, wavSeconds(wav) ?? 0) };
+    });
   } finally {
-    for (const f of [textFile, native, wordsFile]) fs.rmSync(f, { force: true });
+    for (const f of [files.jobs, ...files.texts.map(t => t.file), ...files.words]) fs.rmSync(f, { force: true });
   }
 }
 
@@ -181,10 +217,12 @@ async function speakPiper({ text, wav, voice, rate }) {
   if (!name) throw new Error(`Piper speech provider: no voices in ${piperPaths().voices}; run aft voices --install-piper, or use --speech silent`);
   const model = path.join(piperPaths().voices, `${name}.onnx`);
   piper ??= startPiper();
+  // Written where it belongs, at the voice's own rate (22.05 kHz for most): the encode resamples, so no ffmpeg here.
+  // Into a temporary name first, so a failure never leaves a half-written wav where a finished one is expected.
   const native = `${wav}.voice.wav`;
   try {
     const said = await piper.ask({ model, text, wav: native, speed: piperSpeed(rate) });
-    await run('ffmpeg', ['-y', '-v', 'error', '-i', native, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', wav]);
+    fs.renameSync(native, wav);
     return { words: piperWords(text, said) };
   } finally {
     fs.rmSync(native, { force: true });
