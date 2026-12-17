@@ -29,6 +29,9 @@ const env = { ...process.env, AFT_TEST_TIER: tier };
 const def = (k, v) => { if (!env[k]) env[k] = String(v); };
 def('AFT_X264_PRESET', 'ultrafast');
 def('AFT_FFMPEG_THREADS', 2);
+// The existing end-to-end tests check the plain video (hard cuts, the legacy lengths); look-render.test.mjs asks for
+// the polished one with --look polished. An explicit AFT_LOOK wins.
+def('AFT_LOOK', 'plain');
 if (tier === 'all') { def('AFT_TEST_FILES', 2); def('AFT_TEST_RUNS', 2); }
 else def('AFT_TEST_FILES', Math.max(2, Math.min(8, Math.floor(cores / 2))));
 

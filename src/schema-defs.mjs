@@ -55,6 +55,10 @@ const common = {
   title: 'AutoFeatureTour shared definitions: locators and steps',
   $defs: {
     placeholder: { type: 'string', pattern: '^\\{(args|data|env:)[A-Za-z0-9_.:-]*\\}$', description: 'A placeholder filled in when the tour loads: {args.x} (fragment parameter), {data.x} (fixture data) or {env:NAME}.' },
+    // Named "placeholder…" and kept one string schema on purpose: schema.mjs then reports "at" as a number | placeholder
+    // union, by the number's range ("must be <= 1").
+    placeholder_or_word: { description: 'A placeholder, or a word anchor: "word:<word or phrase>[#n]", the moment that word (its nth occurrence) is said in the scene\'s narration.',
+      type: 'string', pattern: '^(\\{(args|data|env:)[A-Za-z0-9_.:-]*\\}|word:.+)$' },
     locator: {
       description: 'What a step acts on. A string tries, in order: button/link/tab/menuitem/checkbox/radio/option/switch/combobox/textbox by exact name, label, placeholder, the same roles by partial name, exact then partial text, a name="…" attribute, and a custom-element tag; a string starting with #, ., [ or css= is CSS. Or an object.',
       anyOf: [{ type: 'string', minLength: 1 }, locatorObject],
@@ -92,6 +96,7 @@ const STEP_COMMON = {
   retries: num('Rule-based retries when an action times out or its target is not there yet (default: the tour\'s "retries", 1). Checks are never retried.', { minimum: 0 }),
   criterion: { description: 'The acceptance criterion this check covers (e.g. 2 or "AC2"); defaults to the scene\'s "criteria".', anyOf: [{ type: 'number' }, { type: 'string' }] },
   comment: str('A note for people; ignored.'),
+  zoom: bool('false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again.'),
   knownIssue: obj('A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on ("passed with known issues"); when it passes, the run says the issue looks fixed.', {
     note: str('What the issue is.'), ticket: str('Where it is tracked.'), since: str('When it was decided (ISO date).') }),
   waitForResponse: { description: 'Also wait for a network response whose URL contains this (or matches /regex/), started before the action so it can\'t be missed.', type: 'string' },
@@ -182,7 +187,8 @@ export const ACTIONS = {
       readOnly: bool('It isn\'t created by this run (it was looked up): no cleanup expected, even on a shared environment.'),
     }, ['fields']),
   wait: action('wait', 'Pause for a number of seconds (prefer "at" or waitFor).', num('Seconds.', { minimum: 0 })),
-  at: action('at', 'Wait until this fraction of the scene\'s narration has played (0–1); places the next actions in time.', num('Fraction of the narration, 0 to 1.', { minimum: 0, maximum: 1 })),
+  at: action('at', 'Wait until this point of the scene\'s narration: a fraction of it (0–1), or "word:<word>" (the moment the voice says that word, from its word times; "word:Export#2" for its second occurrence), so the next action lands as it is said. A word the narration doesn\'t have is a SCRIPT failure.',
+    { description: 'A fraction of the narration (0 to 1), or "word:<word or phrase>[#n]".', anyOf: [{ type: 'number', minimum: 0, maximum: 1 }, ref('placeholder_or_word')] }),
   dialog: action('dialog', 'How to answer the next alert/confirm/prompt (default: accept). Put it before the step that opens the dialog.', { enum: ['accept', 'dismiss'], description: 'accept or dismiss.' }, {
     text: str('For a prompt(): the answer to type.'),
     expect: str('The dialog\'s message must contain this (or match /regex/), else CRITERION failure when it appears.'),
@@ -242,7 +248,41 @@ const mask = obj('Blurred in the page before anything is recorded (video, screen
 });
 const viewport = obj('Browser size in CSS pixels (default 1440×810).', { width: { type: 'integer' }, height: { type: 'integer' } }, { required: ['width', 'height'] });
 const pronounce = { type: 'object', additionalProperties: { type: 'string' }, description: 'Narration substitutions: written form → how to say it ("SQL": "sequel").' };
+/** false (the feature off), or its settings: one schema rather than a union, so a bad key is reported at its own path. */
+const offOr = (description, o) => ({ ...o, description, type: ['boolean', 'object'], not: { const: true } });
+const hex = description => ({ type: 'string', pattern: '^#[0-9a-fA-F]{6}$', description });
 const video = obj('Post-processing of the recording.', {
+  look: { enum: ['plain', 'polished'], description: '"polished" (default): auto-zoom on what the steps do, a drawn cursor with click ripples and key chips, the footage in a frame, crossfades, title and end cards, loudness-normalised audio, optional music, and chapters. "plain": the video as before (hard cuts, the recording as it is). --look or AFT_LOOK for one run. Presentation only: never makes --reuse record again.' },
+  zoom: offOr('Polished look: zoom in on clusters of actions (clicks, typing), hold, then ease out. false: never zoom (--no-zoom). A scene or step with "zoom": false is left out.', obj('Auto-zoom.', {
+    max: num('The most it zooms in (default 1.8).', { minimum: 1, maximum: 3 }),
+    hold: num('Seconds it stays zoomed in after the last action of a cluster (default 1.2).', { minimum: 0 }),
+    padding: num('Room around the actions, as a fraction of the view (default 0.18).', { minimum: 0, maximum: 1 }),
+    easeIn: num('Seconds to zoom in, ending at the first action of a cluster (default 0.6).', { minimum: 0 }),
+    easeOut: num('Seconds to zoom back out (default 0.8).', { minimum: 0 }),
+    cluster: num('Actions less than this many seconds apart are one cluster, with one zoom (default 2.5).', { minimum: 0 }),
+  })),
+  cursor: offOr('Polished look: a drawn cursor that follows eased paths, with click ripples and key chips; headless recordings then leave out the page\'s own cursor dot. false: none.', obj('The drawn cursor.', {
+    size: num('Cursor height in pixels on the 1080p picture (default 36).', { minimum: 8, maximum: 120 }),
+    ripples: bool('A ripple at each click (default true).'),
+    keys: bool('A chip with the keys pressed or the text typed (default true).'),
+  })),
+  frame: offOr('Polished look: the footage at about 90% of the picture on a background, with rounded corners and a shadow. false: the footage fills the picture (--no-frame).', obj('The frame.', {
+    scale: num('Footage size as a fraction of the picture (default 0.9).', { minimum: 0.6, maximum: 1 }),
+    radius: num('Corner radius in pixels (default 24).', { minimum: 0 }),
+    shadow: num('Shadow strength, 0 (none) to 1 (default 0.45).', { minimum: 0, maximum: 1 }),
+    background: { description: 'The background: a colour "#rrggbb", or a gradient ["#from", "#to"] (default: the slides theme\'s colours).', type: ['string', 'array'], pattern: '^#[0-9a-fA-F]{6}$', items: hex('A colour, #rrggbb.'), minItems: 2, maxItems: 2 },
+  })),
+  transitions: offOr('Polished look: a short transition between scenes (captions, the timeline bar and chapters move with it). false: hard cuts (--no-transitions).', obj('Transitions.', {
+    seconds: num('Length of each transition (default 0.4).', { minimum: 0, maximum: 1.5 }),
+    kind: { enum: ['fade', 'fadeblack', 'dissolve', 'smoothleft'], description: 'Which transition (default fade).' },
+  })),
+  pushIn: offOr('Polished look: a slow push-in while a scene holds after its last action, instead of a frozen frame. false: a still hold.', obj('Push-in.', {
+    to: num('How far it has pushed in by the end of the scene (default 1.06).', { minimum: 1, maximum: 1.3 }),
+  })),
+  cards: { ...obj('Polished look: a title card (the story\'s id and title, the app) before the first scene, and an end card (the verdict, each criterion ✓ ✗ △) after a recording. true or false for both (--no-cards), or which.', { title: bool('The title card (needs a story id or title; default true).'), end: bool('The end card (only after a recording; default true).'), seconds: num('How long each card shows (default 3).', { minimum: 0.5, maximum: 10 }) }), type: ['boolean', 'object'] },
+  loudness: { description: 'Polished look: the audio normalised to this loudness, in LUFS, in two passes (default -16). false: as spoken.', type: ['boolean', 'number'], not: { const: true }, minimum: -30, maximum: -10 },
+  music: { ...obj('Polished look: background music under the narration, lowered while the voice speaks: a file (relative to the tour), or { file, volume, duck }. --music <file> / --no-music for one run.', { file: str('The music file, relative to the tour.'), volume: num('Its volume, 0 to 1 (default 0.12).', { minimum: 0, maximum: 1 }), duck: bool('Lower it while the voice speaks (default true).') }, { required: ['file'] }), type: ['string', 'object'], minLength: 1 },
+  chapters: bool('Polished look: chapters in the mp4, one per scene and card, named after their titles (default true).'),
   trimWaits: { enum: ['cut', 'speed', 'off'], description: 'Long waits (page loads, busy indicators, waitFor, waitForResponse, dismissed known issues): cut them (default), speed them up, or keep them. The narration is never cut. --no-trim keeps them for one run.' },
   trimWaitsOver: num('Only waits longer than this many seconds (default 1.5).', { minimum: 0 }),
   speed: num('With "speed": how much faster (default 4).', { minimum: 1 }),
@@ -377,6 +417,7 @@ const scene = obj('One scene: narration over the steps that show it.', {
   unresolved: { type: 'array', items: { type: 'string' }, description: 'Story items the generator could not map to the app; recording refuses until resolved.' },
   todo: str('Work left for a person; recording refuses until removed.'),
   hold: num('Seconds the scene stays on screen after its narration ends, instead of the default pause (--tail, 0.75 s).', { minimum: 0 }),
+  zoom: bool('false: the polished look never zooms in on this scene (the cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again.'),
 }, { anyOf: [{ required: ['title'] }, { required: ['slide'], properties: { slide: { required: ['use'] } } }] });
 
 const story = obj('The user story the tour verifies.', {
