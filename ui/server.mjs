@@ -34,7 +34,7 @@ const token = process.env.AFT_UI_TOKEN || crypto.randomBytes(16).toString('hex')
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
   '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.yml': 'text/plain; charset=utf-8',
   '.log': 'text/plain; charset=utf-8', '.vtt': 'text/vtt', '.mp4': 'video/mp4', '.webm': 'video/webm',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.wav': 'audio/wav', '.zip': 'application/zip', '.svg': 'image/svg+xml' };
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.wav': 'audio/wav', '.zip': 'application/zip', '.svg': 'image/svg+xml' };
 
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
@@ -43,7 +43,11 @@ const send = (res, code, body, type = 'application/json') => {
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 };
 const within = (base, p) => { const r = path.resolve(base, p); return r === base || r.startsWith(base + path.sep) ? r : null; };
-const body = req => new Promise((ok, bad) => { let s = ''; req.on('data', c => (s += c)); req.on('end', () => {
+// limit: the most characters to read (an image upload's base64); past it the request is refused with e.tooLarge.
+const body = (req, limit = Infinity) => new Promise((ok, bad) => { let s = '', over = false;
+  // Past the limit the rest is read and dropped, so the answer comes after the whole request (no reset connection).
+  req.on('data', c => { if (over) return; s += c; if (s.length > limit) { over = true; s = ''; } });
+  req.on('end', () => { if (over) return bad(Object.assign(new Error('the request is too large'), { tooLarge: true }));
   try { ok(s ? JSON.parse(s) : {}); } catch (e) { bad(e); } }); });
 const writeAtomic = (f, text) => {
   fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -142,6 +146,76 @@ function tourData(rel) {
   if (env) add(envs[env]?.data, `environment ${env}`);
   for (const fx of tour?.fixtures ?? []) add(readJson(path.join(dir, 'fixtures', `${fx}.json`))?.data, `fixture ${fx}`);
   return { platform: pname, env: env ?? null, data: out };
+}
+
+// ---- slides: the tour editor's Slides panel (slides-editor.js) ----
+/**
+ * A tour the Slides panel may work on: a platform tour (platforms/<p>/…/*.tour.json) or a tour in a run folder
+ * (out/**\/tour.json, out/**\/*.tour.json). { file, dir, platformDir } or null. A tour in out/ that names a platform
+ * still gets that platform's dir (shared slides, its slides style).
+ */
+function slideTour(rel) {
+  const pf = platformFile(rel);
+  if (pf) return /\.tour\.json$/.test(pf) ? { file: pf, dir: path.dirname(pf), platformDir: path.join(platformsDir, path.relative(platformsDir, pf).split(path.sep)[0]) } : null;
+  const f = within(root, String(rel ?? ''));
+  if (!f || !f.startsWith(outDir + path.sep) || !/(^|[\\/.])tour\.json$/.test(f) || path.relative(outDir, f).split(path.sep).some(x => x.startsWith('.'))) return null;   // not out/.trash/
+
+  return { file: f, dir: path.dirname(f), platformDir: null };
+}
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg)$/i;
+const MAX_IMAGE = 20 * 1024 * 1024;
+/** A slides style ({ theme, accent, logo, font, footer }) with logo, and font when it is a file, absolute against dir. */
+function absStyle(style, dir) {
+  if (!style || typeof style !== 'object') return {};
+  const s = { ...style };
+  if (typeof s.logo === 'string' && s.logo) s.logo = path.resolve(dir, s.logo);
+  if (typeof s.font === 'string' && /\.(woff2?|ttf|otf)$/i.test(s.font.trim())) s.font = path.resolve(dir, s.font.trim());
+  return s;
+}
+// One preview at a time: previewSlide keeps one warm browser, and the gallery asks for ten thumbnails at once.
+let previewQueue = Promise.resolve();
+async function slidePreview({ path: rel, doc, scene }) {
+  const t = slideTour(rel);
+  if (!t) return { status: 403, body: { error: 'only platform tours (platforms/<name>/tours/*.tour.json) and tours under out/' } };
+  const tour = doc && typeof doc === 'object' ? doc : readJson(t.file);
+  if (!tour) return { status: 400, body: { error: 'no tour there (or it isn\'t JSON)' } };
+  const i = Number(scene ?? 0), sc = Array.isArray(tour.scenes) ? tour.scenes[i] : null;
+  if (!Number.isInteger(i) || !sc) return { status: 400, body: { error: `no scene ${i + 1} in the tour` } };
+  if (!sc.slide) return { status: 400, body: { error: `scene ${i + 1} isn't a slide` } };
+  const platformDir = t.platformDir ?? (typeof tour.platform === 'string' && isDir(path.join(platformsDir, tour.platform)) ? path.join(platformsDir, tour.platform) : null);
+  const style = { ...absStyle(platformDir ? readJson(path.join(platformDir, 'platform.json'))?.slides : null, platformDir ?? t.dir), ...absStyle(tour.slides, t.dir) };
+  const run = async () => {
+    const { previewSlide } = await import('../src/slides.mjs');
+    if (typeof previewSlide !== 'function') throw new Error('this version of the engine has no slide preview');
+    const r = await previewSlide(structuredClone(sc), { tour: structuredClone(tour), dir: t.dir, platformDir, style, number: i + 1, total: tour.scenes.length });
+    return { image: `data:image/png;base64,${Buffer.from(r.png).toString('base64')}`, warnings: r.warnings ?? [], narration: r.narration ?? '', title: r.title ?? sc.title ?? '' };
+  };
+  const job = previewQueue.then(run);
+  previewQueue = job.catch(() => {});
+  try { return { status: 200, body: await job }; } catch (e) { return { status: 400, body: { error: String(e?.message ?? e).split('\n')[0] } }; }
+}
+/** Saves an image for a slide under <tourDir>/images/, never over another file: { file: 'images/<name>' }. */
+function saveSlideImage({ path: rel, name, data }) {
+  const t = slideTour(rel);
+  if (!t) return { status: 403, body: { error: 'only platform tours (platforms/<name>/tours/*.tour.json) and tours under out/' } };
+  const base = path.basename(String(name ?? ''));
+  const ext = IMAGE_EXT.exec(base)?.[1]?.toLowerCase();
+  if (!ext) return { status: 400, body: { error: 'png, jpg, gif, webp or svg images only' } };
+  if (typeof data !== 'string' || !data) return { status: 400, body: { error: 'data (base64) required' } };
+  const b64 = data.replace(/^data:[^,]*,/, '');
+  if (b64.length * 0.75 > MAX_IMAGE + 4) return { status: 400, body: { error: 'the image is over 20 MB' } };
+  const bytes = Buffer.from(b64, 'base64');
+  if (!bytes.length) return { status: 400, body: { error: 'the image is empty' } };
+  if (bytes.length > MAX_IMAGE) return { status: 400, body: { error: 'the image is over 20 MB' } };
+  const dir = path.join(t.dir, 'images');
+  fs.mkdirSync(dir, { recursive: true });
+  const stem = base.slice(0, -(ext.length + 1)).replace(/[^\w.-]+/g, '-').replace(/^[.-]+/, '') || 'image';
+  for (let k = 0; k < 1000; k++) {
+    const n = freeName(dir, stem, `.${ext}`);
+    try { fs.writeFileSync(path.join(dir, `${n}.${ext}`), bytes, { flag: 'wx' }); return { status: 200, body: { file: `images/${n}.${ext}` } }; }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }   // another upload took the name meanwhile: the next one
+  }
+  return { status: 409, body: { error: 'no free file name' } };
 }
 
 // ---- trash: deleted items live under out/.trash/<stamp>/<path relative to the checkout>; restore moves them back ----
@@ -429,6 +503,32 @@ async function api(req, res, url) {
     const { previewFor } = await import('../src/reuse.mjs');
     try { return send(res, 200, { preview: await previewFor({ file: f, toolRoot: root, outRoot: process.env.AFT_OUT_DIR ? path.resolve(process.env.AFT_OUT_DIR) : outDir, force }) }); }
     catch (e) { return send(res, 200, { preview: null, error: e.message.split('\n')[0] }); }
+  }
+  // ---- the Slides panel: templates (src/slide-templates.mjs), one slide drawn (src/slides.mjs), images beside the tour
+  if (m === 'GET' && p === '/api/slide-templates') {
+    try { const { listTemplates } = await import('../src/slide-templates.mjs'); return send(res, 200, { templates: listTemplates() }); }
+    catch (e) { return send(res, 501, { error: `slide templates aren't available: ${String(e.message).split('\n')[0]}`, templates: [] }); }
+  }
+  if (m === 'POST' && p === '/api/slide-preview') {
+    let b; try { b = await body(req); } catch (e) { return send(res, 400, { error: `not JSON: ${e.message}` }); }
+    const r = await slidePreview(b);
+    return send(res, r.status, r.body);
+  }
+  if (m === 'POST' && p === '/api/slide-image') {
+    let b;
+    // base64 is 4/3 the size; a little more for the path and name
+    try { b = await body(req, Math.ceil(MAX_IMAGE * 4 / 3) + 64 * 1024); }
+    catch (e) { return send(res, 400, { error: e.tooLarge ? 'the image is over 20 MB' : `not JSON: ${e.message}` }); }
+    const r = saveSlideImage(b);
+    return send(res, r.status, r.body);
+  }
+  if (m === 'GET' && p === '/api/tour-asset') {   // an image beside a tour (the Slides panel's annotation canvas)
+    const t = slideTour(q('path'));
+    if (!t) return send(res, 403, { error: 'only platform tours (platforms/<name>/tours/*.tour.json) and tours under out/' });
+    const f = within(t.dir, q('file'));
+    if (!f || f === t.dir || !IMAGE_EXT.test(f)) return send(res, 403, { error: 'only images in the tour\'s folder' });
+    res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");   // an SVG opened on its own runs no script
+    return serveFile(req, res, f);
   }
   if (m === 'GET' && p === '/api/tour-data') {
     const d = tourData(q('path'));

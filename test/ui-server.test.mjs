@@ -177,3 +177,69 @@ describe('ui server', () => {
     fs.rmSync(path.join(root, '.sessions'), { recursive: true, force: true });
   });
 });
+
+// The tour editor's Slides panel (ui/public/slides-editor.js): images saved beside the tour, served back to it.
+describe('ui server: slides', () => {
+  const TOUR = 'platforms/demo/tours/a.tour.json';
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const imagesDir = () => path.join(root, 'platforms', 'demo', 'tours', 'images');
+
+  test('slide-image saves under <tour dir>/images/ and never overwrites', async () => {
+    const a = await req('/api/slide-image', { method: 'POST', body: { path: TOUR, name: 'shot one.png', data: PNG.toString('base64') } });
+    assert.equal(a.status, 200);
+    assert.equal(a.json.file, 'images/shot-one.png');
+    const b = await req('/api/slide-image', { method: 'POST', body: { path: TOUR, name: 'shot one.png', data: Buffer.from([...PNG, 0]).toString('base64') } });
+    assert.equal(b.status, 200);
+    assert.equal(b.json.file, 'images/shot-one-2.png');
+    assert.deepEqual(fs.readFileSync(path.join(imagesDir(), 'shot-one.png')), PNG, 'the first upload is untouched');
+    // a tour in a run folder too
+    const rd = path.join(root, 'out', ...RUN.split('/'));
+    write(path.join(rd, 'tour.json'), { name: 'a', scenes: [] });
+    const c = await req('/api/slide-image', { method: 'POST', body: { path: `out/${RUN}/tour.json`, name: 'x.jpg', data: PNG.toString('base64') } });
+    assert.deepEqual([c.status, c.json.file], [200, 'images/x.jpg']);
+    assert.ok(fs.existsSync(path.join(rd, 'images', 'x.jpg')));
+  });
+
+  test('slide-image refuses other file types and anything over 20 MB', async () => {
+    for (const name of ['evil.exe', 'page.html', 'noext', 'x.png.js'])
+      assert.equal((await req('/api/slide-image', { method: 'POST', body: { path: TOUR, name, data: PNG.toString('base64') } })).status, 400, name);
+    assert.equal((await req('/api/slide-image', { method: 'POST', body: { path: TOUR, name: 'e.png', data: '' } })).status, 400);
+    const big = Buffer.alloc(20 * 1024 * 1024 + 10, 7).toString('base64');
+    const r = await req('/api/slide-image', { method: 'POST', body: { path: TOUR, name: 'big.png', data: big } });
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /20 MB/);
+    assert.equal(fs.existsSync(path.join(imagesDir(), 'big.png')), false);
+  });
+
+  test('tours outside platforms/ and out/ (or not tours) are refused', async () => {
+    write(path.join(root, 'elsewhere', 'b.tour.json'), { name: 'b', scenes: [] });
+    for (const bad of ['elsewhere/b.tour.json', 'platforms/demo/platform.json', 'platforms/demo/../../elsewhere/b.tour.json', `out/${RUN}/run.json`, 'out/.trash/x/tour.json', '../x.tour.json']) {
+      assert.equal((await req('/api/slide-image', { method: 'POST', body: { path: bad, name: 'a.png', data: PNG.toString('base64') } })).status, 403, bad);
+      assert.equal((await req('/api/slide-preview', { method: 'POST', body: { path: bad, scene: 0 } })).status, 403, bad);
+      assert.equal((await req(`/api/tour-asset?path=${encodeURIComponent(bad)}&file=images/shot-one.png`)).status, 403, bad);
+    }
+    assert.equal(fs.existsSync(path.join(root, 'elsewhere', 'images')), false);
+  });
+
+  test('tour-asset serves the tour\'s images, and nothing outside its folder or not an image', async () => {
+    const r = await req(`/api/tour-asset?path=${encodeURIComponent(TOUR)}&file=images/shot-one.png`, { raw: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), PNG);
+    write(path.join(root, 'platforms', 'demo', 'secret.png'), 'x');
+    for (const bad of ['../secret.png', '../../demo/platform.json', 'a.tour.json', '../../../.env', 'images/../../platform.json', ''])
+      assert.equal((await req(`/api/tour-asset?path=${encodeURIComponent(TOUR)}&file=${encodeURIComponent(bad)}`)).status, 403, bad);
+    assert.equal((await req(`/api/tour-asset?path=${encodeURIComponent(TOUR)}&file=images/none.png`)).status, 404);
+  });
+
+  test('slide-preview: a scene that is not a slide, or not there, is a 400', async () => {
+    assert.equal((await req('/api/slide-preview', { method: 'POST', body: { path: TOUR, scene: 0 } })).status, 400);
+    assert.equal((await req('/api/slide-preview', { method: 'POST', body: { path: TOUR, scene: 9 } })).status, 400);
+  });
+
+  test('slide-templates lists the ten templates', { skip: !fs.existsSync(path.join(repo, 'src', 'slide-templates.mjs')) && 'src/slide-templates.mjs is not there yet' }, async () => {
+    const r = await req('/api/slide-templates');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.templates.map(t => t.name), ['title', 'problem', 'criteria', 'screenshot', 'before-after', 'gallery', 'how-to', 'section', 'results', 'closing']);
+  });
+});

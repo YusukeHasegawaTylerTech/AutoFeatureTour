@@ -2,6 +2,7 @@ import { simpleViews } from './simple.js';
 import { mountReview } from './review.js';
 import { filmedScenes, mountMarkers } from './media.js';
 import { mountSchemaForm } from './form.js';
+import { mountSlidesEditor } from './slides-editor.js';
 import { mountStage, stageButton } from './stage.js';
 import { setupPage } from './setup.js';
 // AutoFeatureTour UI: hash-routed, no build step.
@@ -352,8 +353,10 @@ const views = {
         ${isTour ? '<button id="saveval">Save + validate (dry run)</button>' : ''}
         ${isJson ? '<button id="schema">Save + schema check</button><button id="fmt">Format</button>' : ''}
         ${formType ? '<span class="tabs"><button id="tab-form" class="tab on">Form</button><button id="tab-raw" class="tab">Raw</button></span>' : ''}
+        ${isTour && isJson ? '<span class="tabs"><button id="tab-src" class="tab on">Raw</button><button id="tab-slides" class="tab">Slides</button></span>' : ''}
         <span id="msg" class="muted"></span></div>
-      <div class="${isTour ? 'grid' : ''}"><div>${formType ? '<div id="form" class="card"></div>' : ''}<textarea id="src" spellcheck="false" ${formType ? 'hidden' : ''}></textarea></div>
+      ${isTour && isJson ? '<div id="slides" class="card slides-card" hidden></div>' : ''}
+      <div id="editgrid" class="${isTour ? 'grid' : ''}"><div>${formType ? '<div id="form" class="card"></div>' : ''}<textarea id="src" spellcheck="false" ${formType ? 'hidden' : ''}></textarea></div>
       ${isTour ? '<div><div class="card"><h3>Scenes</h3><div id="outline"></div></div></div>' : ''}</div>`;
     const src = $app.querySelector('#src'), msg = $app.querySelector('#msg');
     src.value = t.text;
@@ -389,6 +392,24 @@ const views = {
       $app.querySelector('#tab-raw').onclick = () => tab('raw');
       if (!showForm()) tab('raw');
     }
+    // tours: a Slides tab (slides-editor.js) that edits a parsed copy, like the form above, and writes it back to the text
+    let slides = null;
+    if (isTour && isJson) {
+      const sbox = $app.querySelector('#slides'), grid = $app.querySelector('#editgrid');
+      const tab = async which => {
+        if (which === 'slides') {
+          let doc; try { doc = JSON.parse(src.value); } catch (e) { msg.innerHTML = `<span class="bad">fix the JSON first (Raw): ${h(e.message)}</span>`; return; }
+          const { schema, common } = await api('/api/schema?type=tour');
+          if (slides) slides.redraw(doc);
+          else slides = mountSlidesEditor(sbox, { doc, path: p, schema, common, onChange: d => { src.value = JSON.stringify(d, null, 2) + '\n'; dirty = true; outline(); } });
+        }
+        sbox.hidden = which !== 'slides'; grid.hidden = which === 'slides';
+        $app.querySelector('#tab-slides').classList.toggle('on', which === 'slides');
+        $app.querySelector('#tab-src').classList.toggle('on', which !== 'slides');
+      };
+      $app.querySelector('#tab-slides').onclick = () => tab('slides').catch(e => { msg.innerHTML = `<span class="bad">${h(e.message)}</span>`; });
+      $app.querySelector('#tab-src').onclick = () => tab('raw');
+    }
     const save = async () => {
       await api(endpoint, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: src.value }) });
       dirty = false;
@@ -403,7 +424,7 @@ const views = {
     $app.querySelector('#fmt')?.addEventListener('click', () => { try { src.value = JSON.stringify(JSON.parse(src.value), null, 2) + '\n'; dirty = true; outline(); } catch {} });
     const warn = e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
     addEventListener('beforeunload', warn);
-    return () => removeEventListener('beforeunload', warn);
+    return () => { removeEventListener('beforeunload', warn); slides?.destroy(); };
   },
 
   async platforms() {
