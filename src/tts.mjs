@@ -107,6 +107,47 @@ export async function resolveVoice(name, { provider = defaultProvider() } = {}) 
     : `no ${provider === 'piper' ? 'Piper ' : ''}voice "${name}" is installed (installed: ${list}). aft voices${provider === 'piper' ? ' --speech piper' : ''} lists them; --speech silent needs none`);
 }
 
+// ---- Which voice says a scene ----------------------------------------------------------------------------------
+// First match wins: the scene's "voice", --voice, the audience's voice, the tour's (or else its platform's) voice,
+// the system default. Any of them may name a role ("@customer"), looked up in the voice roles: platform.json
+// "voices" < the tour's "voices" < the audience's "voices" < --voice-for narrator=Jenny,customer=Guy.
+
+const ROLE_ENTRY = /^([A-Za-z][\w-]*)\s*=\s*(\S.*)$/;
+
+/** --voice-for 'narrator=Jenny,customer=Guy' → { narrator: 'Jenny', customer: 'Guy' }; an object is returned as is. */
+export function parseVoiceRoles(spec) {
+  if (spec == null || spec === '') return {};
+  if (typeof spec === 'object' && !Array.isArray(spec)) return spec;
+  if (spec === true) throw new Error('--voice-for needs role=voice pairs: --voice-for narrator=Jenny,customer=Guy');
+  const out = {};
+  for (const entry of (Array.isArray(spec) ? spec : [spec]).flatMap(s => String(s).split(',')).map(s => s.trim()).filter(Boolean)) {
+    const m = ROLE_ENTRY.exec(entry);
+    if (!m) throw new Error(`--voice-for: "${entry}" isn't role=voice (e.g. --voice-for narrator=Jenny,customer=Guy)`);
+    out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
+/** The voice roles in force: platform < tour < audience < --voice-for. */
+export const voiceRoles = ({ platform, tour, audience, cli } = {}) => ({ ...(platform ?? {}), ...(tour ?? {}), ...(audience ?? {}), ...(cli ?? {}) });
+
+const given = v => (v == null || v === '' ? undefined : v);
+
+/** The voice (as written, not yet resolved to an installed one) that says a scene; undefined: the system default. */
+export function voiceFor({ scene, cli, audience, tour, roles } = {}) {
+  const v = given(scene?.voice) ?? (cli === 'silent' ? undefined : given(cli)) ?? given(audience?.voice) ?? given(tour);
+  if (typeof v !== 'string' || !v.startsWith('@')) return v;
+  const role = v.slice(1);
+  const known = Object.keys(roles ?? {});
+  const hit = roles?.[role];
+  if (hit == null || hit === '') throw new Error(`voice "${v}": no voice role "${role}" (roles: ${known.join(', ') || 'none'}; --voice-for ${role}=<voice>)`);
+  if (String(hit).startsWith('@')) throw new Error(`voice "${v}": the role "${role}" is "${hit}", another role; a role names a voice (--voice-for ${role}=<voice>)`);
+  return hit;
+}
+
+/** The speaking rate (-10 … 10) for a scene: the scene's, --rate, the audience's, the tour's (or platform's), 0. */
+export const rateFor = ({ scene, cli, audience, tour } = {}) => Number(scene?.rate ?? cli ?? audience?.rate ?? tour ?? 0);
+
 // ---- Piper -----------------------------------------------------------------------------------------------------
 
 const toolRoot = homeRoot;   // models/piper is data: it lives beside platforms/ and out/
