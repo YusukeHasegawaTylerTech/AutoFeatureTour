@@ -221,6 +221,13 @@
       "type": "string",
       "description": "Where sessions and discovery start (default /)."
     },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Ticket project keys of this app (Jira \"RMS\"): aft make picks this platform for their tickets."
+    },
     "discover": {
       "type": "object",
       "description": "Discovery hints.",

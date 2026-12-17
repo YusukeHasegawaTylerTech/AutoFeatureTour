@@ -75,3 +75,14 @@ test('a generated tour.json names its schema', async () => {
   assert.deepEqual(check('tour', doc), []);
   assert.equal(tour.$schema, doc.$schema);
 });
+
+test('aft make fields: platform "projects", tour story.source / project and review.assumptions', () => {
+  assert.deepEqual(check('platform', { projects: ['RMS', 'TODO'] }), []);
+  assert.ok(check('platform', { projects: 'RMS' }).length, 'a list of keys');
+  const tour = { story: { id: 'RMS-1', project: 'RMS', source: { kind: 'jira', key: 'RMS-1', url: 'https://jira.example.test/browse/RMS-1' } },
+    review: { assumptions: [{ id: 'a1', kind: 'criterion-ambiguous', text: 'Which reading?', answer: 'literal', rule: 'first option', criterion: 1, scene: 1, by: 'autopilot' }] },
+    scenes: [{ title: 't', narration: 'n', steps: [] }] };
+  assert.deepEqual(check('tour', tour), []);
+  assert.ok(check('tour', { ...tour, story: { source: { kind: 'email' } } }).some(p => /story\.source\.kind/.test(p)));
+  assert.ok(check('tour', { ...tour, review: { assumptions: [{ id: 'a1', kind: 'free-text', text: 'x', answer: 'y', rule: 'z', by: 'person' }] } }).length, 'assumptions are by the autopilot');
+});

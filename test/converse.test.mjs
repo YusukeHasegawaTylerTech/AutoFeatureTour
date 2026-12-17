@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { applyAnswers, decideProposal, draftTour, finish, newConversation, parseAnswers, readConversation, saveConversation, startRecording, stopRecording, turn, writeDraft } from '../src/converse.mjs';
+import { AUTOPILOT_RULES, applyAnswers, decideProposal, draftTour, finish, newConversation, parseAnswers, readConversation, saveConversation, startRecording, stopRecording, system, turn, writeDraft } from '../src/converse.mjs';
 import { check } from '../src/schema.mjs';
 import { startFixture } from './fixture/server.mjs';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -165,6 +165,21 @@ describe('conversation loop (scripted agent, fake stage)', () => {
     assert.equal(draftTour(conv, {}).review.decisions[0].finding, 'weak|AC2');
     assert.throws(() => decideProposal(conv, 'p1', false), /already accepted/);
     saveConversation(dir, conv);
+  });
+
+  test('a person-driven conversation gets no autopilot rules in its system prompt', async () => {
+    const conv = newConversation({ story, platform: 'app', stageName: 's' });
+    assert.ok(!system(conv).includes(AUTOPILOT_RULES));
+    assert.doesNotMatch(system(conv), /autopilot/);
+    const a = agent([{ say: 'ok', done: true }]);
+    const sent = [];
+    await turn(tmp(), Object.assign(conv, { name: 'p' }), { kind: 'start' }, { ask: async x => { sent.push(x.system); return a.ask(x); }, stage: fakeStage(), log: () => {} });
+    assert.doesNotMatch(sent[0], /autopilot/);
+    // An answer with metadata keeps who answered; a plain one doesn't say.
+    conv.questions.push({ id: 'q9', type: 'free-text', text: 'x', open: true }, { id: 'q10', type: 'free-text', text: 'y', open: true });
+    applyAnswers(conv, { q9: 'plain', q10: { value: 'by rule', by: 'autopilot', rule: 'free-text: no person to answer' } });
+    assert.equal(conv.decisions.at(-2).by, undefined);
+    assert.deepEqual([conv.decisions.at(-1).answer, conv.decisions.at(-1).by, conv.decisions.at(-1).rule], ['by rule', 'autopilot', 'free-text: no person to answer']);
   });
 
   test('a lost Claude session falls back to the compacted conversation', async () => {
