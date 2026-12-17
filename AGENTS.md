@@ -25,7 +25,17 @@ node src/cli.mjs doctor                       # or `aft doctor` after -Link / np
 
 `install.ps1` is idempotent: winget installs Node 22+ and ffmpeg if missing, `npm ci` when node_modules is out of
 date, `npx playwright install chromium`, `npm link` with `-Link`, then `doctor`. Elsewhere: Node 22+, ffmpeg, then
-`npm ci && npx playwright install chromium --with-deps`.
+`npm ci && npx playwright install chromium --with-deps`. `aft setup [browser|ffmpeg]` downloads what doctor says is
+missing without winget: Playwright's Chromium, and (Windows) ffmpeg into `<data>/tools/ffmpeg/` (gyan.dev's essentials
+build, else BtbN's GitHub build, SHA-256 checked; `AFT_FFMPEG_URL` for a mirror), which the CLI puts first on PATH. A
+failed download says why (`data.problem`: certificate, busy, offline, blocked, proxy, checksum) and what to do.
+
+**Desktop app** (`desktop/`, see `desktop/README.md`): the same UI as `aft ui` as a Windows app (Electron), with the
+engine inside; `npm run dist` there makes a per-user installer. Its data lives in `%LOCALAPPDATA%\AutoFeatureTour`:
+`AFT_HOME` moves the data (platforms/, out/, auth/, .sessions/, .locks/, models/, tools/, .env) away from the code
+(`src/home.mjs`; unset, it is the checkout, as always). `AFT_BROWSER_CHANNEL=chromium` runs headless with the full
+Chromium (no headless shell); `=msedge` records with the machine's Edge (`src/browser.mjs`). The CLI trusts the
+Windows certificate store as well as Node's own (networks that inspect TLS).
 
 | doctor says | fix |
 |---|---|
@@ -36,6 +46,7 @@ date, `npx playwright install chromium`, `npm link` with `-Link`, then `doctor`.
 | Speech: Piper (warn) | only for `--speech piper`: `aft voices --install-piper` (needs Python 3.9+) |
 | claude CLI (warn) | only for `--llm claude`; install Claude Code |
 | claude signed in (warn) | `claude auth login` (or run `claude` once); only for `--llm claude`, checked with `claude auth status` |
+| ffmpeg / browser missing, no winget | `aft setup ffmpeg` / `aft setup browser` (the UI's ☰ › Setup page has buttons for both) |
 | platforms | informational: the platforms found, or none yet (`platforms/` is git-ignored, so a fresh clone has none: `aft platform init <name>`) |
 | `<platform>: …` | that platform's own requirements; see `platforms/<name>/README.md` (`aft doctor --platform <name>` makes them required) |
 
@@ -964,7 +975,7 @@ snapshots, the console and network; find the last red action.
 
 ## Code map
 
-`src/cli.mjs` commands and run folders · `exchange.mjs` export/import between platforms · `schema-defs.mjs` the schemas' source, `schema.mjs` validation and messages · `steps.mjs` step runner, locators, suggestions, code steps · `declarative.mjs`
+`src/cli.mjs` commands and run folders · `home.mjs` code root vs data root (AFT_HOME) · `browser.mjs` the browser (AFT_BROWSER_CHANNEL) · `setup-tools.mjs` `aft setup` · `exchange.mjs` export/import between platforms · `schema-defs.mjs` the schemas' source, `schema.mjs` validation and messages · `steps.mjs` step runner, locators, suggestions, code steps · `declarative.mjs`
 tour.json → a run (platform composition, launch/attach, login, hooks, fixtures) · `platform.mjs` platforms, fragments,
 fixtures, init · `platform-cli.mjs` `aft platform` · `session.mjs` / `session-daemon.mjs` sessions, snapshot, locate,
 try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mjs` the app a command targets · `recorder.mjs` Tour (paced recording, cursor, trace, mask) · `discover.mjs` crawl ·

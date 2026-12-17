@@ -14,6 +14,8 @@ import { pathToFileURL } from 'node:url';
 import { listPlatforms, platformsDir } from './platform.mjs';
 import { listVoices, piperPaths, piperVoices } from './tts.mjs';
 import { run, which } from './util.mjs';
+import { codeRoot } from './home.mjs';
+import { browserExecutable } from './browser.mjs';
 
 const win = process.platform === 'win32';
 
@@ -29,12 +31,12 @@ export async function doctor({ toolRoot, platform: target, quiet = false } = {})
   add('Node.js 22+', major >= 22, `node ${process.version}`, 'winget install OpenJS.NodeJS.LTS (or nvm / your package manager)');
   for (const tool of ['ffmpeg', 'ffprobe']) {
     const v = which(tool) && await version(tool, ['-version']);
-    add(tool, v, v ?? 'not on PATH', win ? 'winget install Gyan.FFmpeg' : 'apt install ffmpeg / brew install ffmpeg');
+    add(tool, v, v ?? 'not on PATH', win ? 'aft setup ffmpeg (or: winget install Gyan.FFmpeg)' : 'apt install ffmpeg / brew install ffmpeg');
   }
-  add('npm packages', fs.existsSync(path.join(toolRoot, 'node_modules', 'playwright')), 'node_modules/playwright', `cd "${toolRoot}" && npm ci`);
-  let browser = null;
-  try { browser = (await import('playwright')).chromium.executablePath(); } catch { /* not installed */ }
-  add('Playwright Chromium', browser && fs.existsSync(browser), browser ?? 'missing', `npx playwright install chromium${win ? '' : ' --with-deps'}`);
+  add('npm packages', fs.existsSync(path.join(codeRoot, 'node_modules', 'playwright')), 'node_modules/playwright', `cd "${codeRoot}" && npm ci`);
+  const browser = await browserExecutable();
+  add(browser.name, !!browser.path, browser.path ?? browser.tried ?? 'missing',
+    browser.name === 'Playwright Chromium' ? (win ? 'aft setup browser' : 'npx playwright install chromium --with-deps') : 'install Microsoft Edge, or unset AFT_BROWSER_CHANNEL');
   if (win) {
     let voices = [];
     try { voices = await listVoices(); } catch { /* no SAPI */ }

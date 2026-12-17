@@ -239,6 +239,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
   /** fixed: import only into this platform (no app picker). */
   function importZone(platforms, fixed = null) {
     const zone = $app.querySelector('#drop'), input = $app.querySelector('#drop-file'), msg = $app.querySelector('#import-msg');
+    if (!zone) return;   // the start page with no apps yet has no drop zone (only the welcome)
     let job = null, upload = null;
     const pick = () => input.click();
     zone.onclick = pick;

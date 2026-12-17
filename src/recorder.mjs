@@ -7,7 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 // Playwright loads when a browser is launched, so commands that need none start faster.
-const chromiumNow = async () => (await import('playwright')).chromium;
+import { launchChromium } from './browser.mjs';
 import { log, sleep } from './util.mjs';
 
 /** A red dot that follows the mouse and pulses on click (Playwright's video doesn't show the real cursor). */
@@ -114,7 +114,7 @@ export class Tour {
   /** Launches the browser and starts recording. initScripts: functions or [fn, arg] pairs run in every page. */
   async start({ initScripts = [], cursor = true, headless = this.headless, storageState, trace = true, ignoreHTTPSErrors = false } = {}) {
     fs.mkdirSync(this.outDir, { recursive: true });
-    this.browser = await (await chromiumNow()).launch({ headless });
+    this.browser = await launchChromium({ headless });
     // Video frames are CSS pixels (deviceScaleFactor isn't applied), so record at the viewport size and scale later.
     this.context = await this.browser.newContext({
       viewport: this.viewport,

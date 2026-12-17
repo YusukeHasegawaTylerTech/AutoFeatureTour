@@ -3,6 +3,7 @@ import { mountReview } from './review.js';
 import { filmedScenes, mountMarkers } from './media.js';
 import { mountSchemaForm } from './form.js';
 import { mountStage, stageButton } from './stage.js';
+import { setupPage } from './setup.js';
 // AutoFeatureTour UI: hash-routed, no build step.
 // Held while this page is open: a server started by start.cmd stops once every UI window is closed.
 new EventSource('/api/alive');
@@ -585,6 +586,7 @@ function newFile(platform, kind, button) {
 }
 
 Object.assign(views, simpleViews({ $app, h, api, fileUrl, ago, rel, render: () => render(), TEMPLATES }));
+views.setup = () => setupPage($app);   // this computer: what's missing, INSTALL IT (setup.js)
 
 let cleanup = null;
 async function render() {

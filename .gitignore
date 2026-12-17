@@ -14,3 +14,7 @@ models/
 platforms/
 # Old scratch tours: aft scratch now keeps them in out/scratch/ (and moves these there the first time).
 scratch/
+
+# aft setup: an ffmpeg downloaded into the data folder (src/setup-tools.mjs); the desktop app's browsers
+tools/
+ms-playwright/

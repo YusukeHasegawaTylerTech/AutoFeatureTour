@@ -29,9 +29,10 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { Failure } from './failures.mjs';
 import { sleep } from './util.mjs';
+import { homeRoot } from './home.mjs';
 
 export const SCHEMA_LEASES = 'aft-leases/1';
-const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const toolRoot = homeRoot;
 export const locksDir = () => path.resolve(process.env.AFT_LOCK_DIR || path.join(toolRoot, '.locks'));
 const stateFile = () => path.join(locksDir(), 'leases.json');
 const mutexDir = () => path.join(locksDir(), '.mutex');
