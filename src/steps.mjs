@@ -659,10 +659,32 @@ export class StopRun extends Error {}
  * scene with "camera": false: as fast as possible, but its steps are the tour's (counted, reported as off camera). A
  * step with "camera": false inside a filmed scene runs unpaced and its time is cut from the video.
  */
+/**
+ * The steps of one runSteps call that a blocking failure left unrun (collect mode): report.notReached entries,
+ * 1-based step numbers as in the step entries. fromIndex is 0-based (the first step not run).
+ */
+export function notReachedEntries(steps, fromIndex, { scene, reason } = {}) {
+  return steps.slice(fromIndex).map((step, k) => ({ scene, step: fromIndex + k + 1, action: actionOf(step), spec: shown(step), reason }));
+}
+
+/**
+ * After a lookup missed in this scene (collect / skip mode), later actions look for their target only briefly:
+ * action (and optional) timeouts become at most timeouts.afterMiss (default 3 s). Checks keep timeouts.verify.
+ */
+export function lookupTimeouts(timeouts = {}, missed = false) {
+  if (!missed) return timeouts;
+  const short = timeouts.afterMiss ?? 3000;
+  return { ...timeouts, action: Math.min(timeouts.action ?? 10000, short), optional: Math.min(timeouts.optional ?? 3000, short) };
+}
+
+// Returns { blocked: null | { scene, step, error } }: in collect mode the first blocking failure (not optional, not a
+// known issue) stops the list; the steps after it go to report.notReached, and t.blocked / t.keepTrace are set.
 export async function runSteps(t, steps, { baseUrl, onError = 'fail', unpaced = false, offCamera = false, timeouts, report, scene, ready, errors, criteria = [], retries = 1, range, allowMocks, outDir } = {}) {
   const paced = unpaced || offCamera || steps.some(s => 'at' in s);
   const actions = steps.filter(s => !['at', 'wait', 'waitFor'].includes(actionOf(s)) && s.camera !== false);
   let i = 0;
+  let blocked = null;
+  const sceneId = scene ?? 'setup';
   for (const step of steps) {
     const a = actionOf(step);
     const hidden = offCamera || step.camera === false;
@@ -700,7 +722,8 @@ export async function runSteps(t, steps, { baseUrl, onError = 'fail', unpaced = 
       // Rule-based retries for actions only (timeouts, elements not there yet). A failed check is never retried.
       for (let attempt = 0; ; attempt++) {
         try {
-          await runStep(t, step, { baseUrl, timeouts, ready, errors, warnings, allowMocks, outDir });
+          const missed = (onError === 'collect' || onError === 'skip') && kind !== 'check' && t.missedIn === sceneId;
+          await runStep(t, step, { baseUrl, timeouts: lookupTimeouts(timeouts, missed), ready, errors, warnings, allowMocks, outDir });
           appErrorPolicy(t, marks, entry, warnings);
           break;
         } catch (e) {
@@ -725,13 +748,28 @@ export async function runSteps(t, steps, { baseUrl, onError = 'fail', unpaced = 
         ...(target && failure !== 'app' ? { expected: target, found: suggestions.length ? `closest on the page: ${suggestions.join(' | ')}` : 'nothing similar on the page' } : {}),
         suggestions });
       report?.push(entry);
+      // A lookup that missed: the rest of this scene's actions look only briefly (the page is likely not what the
+      // script expects, so every later lookup would wait its full timeout too).
+      if ((onError === 'collect' || onError === 'skip') && kind !== 'check' && /not found|Timeout/i.test(e.message)) t.missedIn = sceneId;
       const hint = suggestions.length ? ` (did you mean ${suggestions.map(x => JSON.stringify(x)).join(', ')}?)` : '';
       // collect (dry run): report everything and carry on. Otherwise a failed "verify" always stops the run (it's an
       // acceptance check) unless that step is marked optional.
       // A step marked as a known app issue fails as expected: reported, and the run carries on.
       if (step.knownIssue && onError !== 'collect') log(`${scene ?? 'setup'} step ${index}: known app issue${step.knownIssue.ticket ? ` ${step.knownIssue.ticket}` : ''}, failed as expected: ${message}`);
-      else if (onError === 'collect' || step.optional || (onError === 'skip' && a !== 'verify'))
+      else if (onError === 'collect' || step.optional || (onError === 'skip' && a !== 'verify')) {
         log(`${scene ?? 'setup'} step ${index} ${onError === 'collect' ? 'FAILED' : 'skipped'}: ${message}${hint}`);
+        // collect: the first blocking failure ends this list; what follows would run on a page the script no longer
+        // describes, so it is reported as not reached instead of as more (consequential) failures.
+        if (onError === 'collect' && !step.optional && !step.knownIssue) {
+          blocked = { scene: sceneId, step: index, error: message };
+          const rest = notReachedEntries(steps, index, { scene, reason: `not reached: ${sceneId} step ${index} failed` });
+          if (report) (report.notReached ??= []).push(...rest);
+          t.blocked = blocked;
+          t.keepTrace = true;
+          if (rest.length) log(`rest of ${sceneId} not reached (${rest.length} step${rest.length === 1 ? '' : 's'})`);
+          break;
+        }
+      }
       else throw Object.assign(new StepError(`${failure === 'criterion' ? `CRITERION${entry.criteria?.length ? ` ${entry.criteria.join(', ')}` : ''} not met` : failure === 'app' ? 'APP error' : 'SCRIPT failure'}: ${scene ?? 'setup'} step ${index}${step.from ? ` (fragment ${step.from})` : ''} ${JSON.stringify(shown(step))}: ${message}${hint}`), { failure, entry });
     }
     if (offStart !== null && t.current) {
@@ -740,6 +778,7 @@ export async function runSteps(t, steps, { baseUrl, onError = 'fail', unpaced = 
       t.current.shift = (t.current.shift ?? 0) + (end - offStart);
     }
   }
+  return { blocked };
 }
 
 /** A step that couldn't be done; the CLI maps it to exit code 2. */

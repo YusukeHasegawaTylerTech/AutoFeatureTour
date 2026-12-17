@@ -90,7 +90,7 @@ export class Tour {
     this.headless = headless;
     this.mask = mask;
     this.outDir = outDir;
-    this.narration = narration; // [{ id, seconds }]
+    this.narration = narration; // [{ id, seconds }], or a Promise of them (voices still being made): awaited by scene()
     this.viewport = viewport;
     this.timings = [];
     this.current = null;
@@ -122,8 +122,10 @@ export class Tour {
       ...(storageState ? { storageState } : {}), // a saved login (aft login), so tours never type credentials on camera
       ignoreHTTPSErrors, // dev/test servers with self-signed certificates
     });
-    // Always trace: a failed run can be opened with `npx playwright show-trace <run>/trace.zip`.
-    if (trace) { await this.context.tracing.start({ screenshots: true, snapshots: true, sources: false }); this.tracing = true; }
+    // trace: true / 'on-failure' traces every run but keeps it only when the run fails (trace-failed.zip, opened with
+    // `npx playwright show-trace <run>/trace-failed.zip`); 'always' keeps trace.zip from every run; false: no trace.
+    this.traceMode = trace === true ? 'on-failure' : trace || null;
+    if (this.traceMode) { await this.context.tracing.start({ screenshots: true, snapshots: true, sources: false }); this.tracing = true; }
     for (const s of initScripts) await (Array.isArray(s) ? this.context.addInitScript(s[0], s[1]) : this.context.addInitScript(s));
     if (cursor) await this.context.addInitScript(cursorScript);
     if (this.mask?.selectors?.length || this.mask?.patterns?.length) await this.context.addInitScript(maskScript, this.mask);
@@ -211,8 +213,15 @@ export class Tour {
     if (wait > 0) await sleep(wait);
   }
 
+  /** The narration's scene lengths, once they are known (the constructor may have been given a Promise). */
+  async narrationReady() {
+    this.narration = await this.narration;
+    return this.narration;
+  }
+
   async scene(id, fn) {
-    const seconds = this.narration.find(n => n.id === id)?.seconds;
+    await this.narrationReady(); // a rejection (a voice that failed) is this scene's error: the run fails and cleans up
+    const seconds = this.narration?.find(n => n.id === id)?.seconds;
     if (!seconds) throw new Error(`No narration for ${id}`);
     await sleep(300); // let the page settle before the cut
     this.current = { id, seconds, start: this.now() };
@@ -303,14 +312,14 @@ export class Tour {
   /** Stops recording and writes recording.webm and timings.json (plus any extra fields) to outDir. */
   async finish(extra = {}) {
     if (this.dryRun) {
-      await this.saveTrace('trace.zip');
+      await this.endTrace();
       await this.context.close();
       fs.writeFileSync(path.join(this.outDir, 'timings.json'), JSON.stringify({ ...extra, dryRun: true, scenes: this.timings }, null, 2));
       return null;
     }
     await sleep(500);
     const video = this.page.video();
-    await this.saveTrace('trace.zip');
+    await this.endTrace();
     await this.context.close();
     const recording = path.join(this.outDir, 'recording.webm');
     fs.rmSync(recording, { force: true });
@@ -329,6 +338,17 @@ export class Tour {
     const mask = (this.mask?.selectors ?? []).map(s => this.page.locator(s)); // PII also masked by Playwright, on top of the in-page blur
     await this.page.screenshot({ path: file, mask, timeout: 10000 }).catch(e => log(`screenshot ${name} failed: ${e.message}`));
     return file;
+  }
+
+  /** The trace at the end of a run: kept per traceMode, or for a run that failed (keepTrace), else discarded. */
+  async endTrace() {
+    if (!this.tracing) return null;
+    if (this.traceMode === 'always') return this.saveTrace('trace.zip');
+    if (this.keepTrace) return this.saveTrace('trace-failed.zip');
+    this.tracing = false;
+    await this.context.tracing.stop().catch(e => log(`trace not stopped: ${e.message}`));
+    log('trace: discarded (the run passed; "trace": "always" keeps it)');
+    return null;
   }
 
   /** Stops tracing into outDir/name (once). Called by finish(), and by the CLI when a run fails. */
