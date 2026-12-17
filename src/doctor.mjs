@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright';
+// Playwright loads only when this check runs.
 import { listPlatforms, platformsDir } from './platform.mjs';
 import { listVoices, piperPaths, piperVoices } from './tts.mjs';
 import { run, which } from './util.mjs';
@@ -33,7 +33,7 @@ export async function doctor({ toolRoot, platform: target, quiet = false } = {})
   }
   add('npm packages', fs.existsSync(path.join(toolRoot, 'node_modules', 'playwright')), 'node_modules/playwright', `cd "${toolRoot}" && npm ci`);
   let browser = null;
-  try { browser = chromium.executablePath(); } catch { /* not installed */ }
+  try { browser = (await import('playwright')).chromium.executablePath(); } catch { /* not installed */ }
   add('Playwright Chromium', browser && fs.existsSync(browser), browser ?? 'missing', `npx playwright install chromium${win ? '' : ' --with-deps'}`);
   if (win) {
     let voices = [];

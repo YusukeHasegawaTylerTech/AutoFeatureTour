@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { duration } from './render.mjs';
+import { duration, writeSilentWav } from './render.mjs';
 import { run } from './util.mjs';
 
 // Speech providers:
@@ -30,7 +30,7 @@ export const estimateSeconds = text => Math.max(2, text.split(/\s+/).filter(Bool
 export async function speak({ text, wav, voice, rate = 0, provider = defaultProvider() }) {
   if (provider === 'silent') {
     const seconds = estimateSeconds(text);
-    await run('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', String(seconds), wav]);
+    writeSilentWav(wav, seconds);
     return { words: estimateWords(text, seconds) };
   }
   if (provider === 'piper') return speakPiper({ text, wav, voice, rate });

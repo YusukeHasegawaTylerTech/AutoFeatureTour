@@ -13,6 +13,7 @@ import { Ledger, parseAge, runTag, undoAll } from '../src/ledger.mjs';
 import { pinSuggestions } from '../src/review.mjs';
 import { startFixture } from './fixture/server.mjs';
 import { findVideo } from '../src/util.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aft-fx-'));
@@ -72,7 +73,7 @@ async function runTour(t, { command = 'validate', platform, args = [], outRoot =
 const okScene = (steps = [{ verify: { role: 'heading', name: 'Fixture' } }], extra = {}) => [{ title: 'S', narration: 'Testing.', url: '/ok', steps, ...extra }];
 
 describe('fixture items and the ledger', { concurrency: 1, timeout: 900000 }, () => {
-  test('items run in order and are undone in reverse; a failing setup undoes only what ran', async () => {
+  test('items run in order and are undone in reverse; a failing setup undoes only what ran', e2e(), async () => {
     const platform = makePlatform({ fixtures: { data: { items: [
       { name: 'a', setup: hook('create', 'a'), teardown: hook('delete', 'a') },
       { name: 'b', setup: hook('fail', 'b'), teardown: hook('delete', 'b') },
@@ -86,7 +87,7 @@ describe('fixture items and the ledger', { concurrency: 1, timeout: 900000 }, ()
     assert.equal(run.status, 'failed');
   });
 
-  test('a check that holds skips setup ("already in place"); a check still failing after setup is a SCRIPT failure', async () => {
+  test('a check that holds skips setup ("already in place"); a check still failing after setup is a SCRIPT failure', e2e(), async () => {
     const platform = makePlatform({ fixtures: {
       there: { items: [{ name: 'x', check: hook('check', 'x'), setup: hook('create', 'x'), teardown: hook('delete', 'x') }] },
       broken: { items: [{ name: 'y', check: hook('check', 'never'), setup: hook('create', 'y'), teardown: hook('delete', 'y') }] },
@@ -107,14 +108,14 @@ describe('fixture items and the ledger', { concurrency: 1, timeout: 900000 }, ()
     assert.ok(broken.statelog().includes('delete y'), 'what the failed setup created is still undone');
   });
 
-  test('older setup/teardown lists still work: teardown after every setup ran', async () => {
+  test('older setup/teardown lists still work: teardown after every setup ran', e2e(), async () => {
     const platform = makePlatform({ fixtures: { old: { setup: [hook('create', 'o1'), hook('create', 'o2')], teardown: [hook('delete', 'o2'), hook('delete', 'o1')] } } });
     const r = await runTour({ fixtures: ['old'], scenes: okScene() }, { platform });
     assert.equal(r.code, 0, r.log);
     assert.deepEqual(r.statelog(), ['create o1', 'create o2', 'delete o2', 'delete o1']);
   });
 
-  test('a run killed mid-way leaves pending undo in ledger.json; aft cleanup finishes it; a rerun starts by finishing it', async () => {
+  test('a run killed mid-way leaves pending undo in ledger.json; aft cleanup finishes it; a rerun starts by finishing it', e2e(), async () => {
     const platform = makePlatform({ fixtures: { data: { items: [{ name: 'k', setup: hook('create', 'k'), teardown: hook('delete', 'k') }] } } });
     const outRoot = tmp(), state = tmp();
     const name = 'fx-kill';
@@ -142,7 +143,7 @@ describe('fixture items and the ledger', { concurrency: 1, timeout: 900000 }, ()
     assert.deepEqual(again.statelog(), ['create k', 'delete k', 'create k', 'delete k']);
   });
 
-  test('aft cleanup <run> runs pending hook undo', async () => {
+  test('aft cleanup <run> runs pending hook undo', e2e(), async () => {
     const outRoot = tmp(), state = tmp();
     const dir = path.join(outRoot, 'x', '20261105-101010-abcd');
     fs.mkdirSync(dir, { recursive: true });
@@ -166,7 +167,7 @@ describe('fixture items and the ledger', { concurrency: 1, timeout: 900000 }, ()
 describe('artifacts', { concurrency: 1, timeout: 900000 }, () => {
   const create = customer => [{ goto: '/orders/new' }, { fill: 'Customer', text: customer }, { click: { role: 'button', name: 'Create' } }];
 
-  test('pin: fields from the page, references by name and role, secrets masked, cleanup in the browser', async () => {
+  test('pin: fields from the page, references by name and role, secrets masked, cleanup in the browser', e2e(), async () => {
     const r = await runTour({ scenes: [{ title: 'Create', narration: 'An order is created.', url: '/orders/new', steps: [
       ...create('Ann {run.tag}'),
       { pin: 'newOrder', role: 'order', fields: { id: { capture: { url: true }, pattern: '/orders/(\\w+)' }, customer: '#customer', code: { value: 'sekret-code-9911' } }, secret: ['code'],
@@ -191,7 +192,7 @@ describe('artifacts', { concurrency: 1, timeout: 900000 }, () => {
     assert.match(fs.readFileSync(path.join(r.runDir, 'report.md'), 'utf8'), /## Artifacts/);
   });
 
-  test('an unknown artifact is a SCRIPT failure; a failing cleanup is leftover data with a review finding', async () => {
+  test('an unknown artifact is a SCRIPT failure; a failing cleanup is leftover data with a review finding', e2e(), async () => {
     const [unknown, leftover] = await Promise.all([
       runTour({ scenes: okScene([{ fill: 'Name', text: '{artifact.nothing.id}' }]) }, { command: 'run' }),
       runTour({ scenes: [{ title: 'Create', narration: 'An order.', url: '/orders/new', steps: [...create('Bob'),
@@ -208,7 +209,7 @@ describe('artifacts', { concurrency: 1, timeout: 900000 }, () => {
     assert.equal(list.json.data.pending[0].items[0].status, 'undo-failed');
   });
 
-  test('a setup hook can pin what it created; the review suggests pinning a new record', async () => {
+  test('a setup hook can pin what it created; the review suggests pinning a new record', e2e(), async () => {
     const platform = makePlatform({ fixtures: { acct: { items: [{ name: 'account', setup: { node: 'item.mjs', args: ['json', 'a'], output: 'json', pin: 'account', role: 'account', secret: ['password'] } }] } } });
     const r = await runTour({ fixtures: ['acct'], scenes: [{ title: 'S', narration: 'x', url: '/orders/new', steps: [...create('Cy'), { verify: { role: 'heading', name: 'Order', exact: false } }] },
       { title: 'T', narration: 'y', url: '/ok', steps: [{ fill: 'Name', text: '{artifact[account].id}' }, { click: 'Save' }, { verify: '#out', text: 'Saved acct-7' }] }] }, { platform });
@@ -233,7 +234,7 @@ describe('artifacts', { concurrency: 1, timeout: 900000 }, () => {
 });
 
 describe('off camera', { concurrency: 1, timeout: 900000 }, () => {
-  test('an off-camera scene leaves no clip and no caption, and its checks still count; an off-camera step is cut', async () => {
+  test('an off-camera scene leaves no clip and no caption, and its checks still count; an off-camera step is cut', e2e(), async () => {
     const r = await runTour({ story: { acceptanceCriteria: ['The fixture shows its heading', 'Saving works'] }, scenes: [
       { title: 'Prepare', camera: false, url: '/ok', criteria: [1], steps: [{ verify: { role: 'heading', name: 'Fixture' } }] },
       { title: 'Save', narration: 'We save a name.', url: '/ok', criteria: [2], steps: [{ fill: 'Name', text: 'Di' }, { wait: 2.5, camera: false }, { click: 'Save' }, { verify: '#out', text: 'Saved Di' }] },
@@ -265,7 +266,7 @@ describe('off camera', { concurrency: 1, timeout: 900000 }, () => {
     assert.equal(sped.map(14), 13);
   });
 
-  test('a scene without narration must be off camera', async () => {
+  test('a scene without narration must be off camera', e2e(), async () => {
     const r = await runTour({ scenes: [{ title: 'S', url: '/ok', steps: [] }] });
     assert.equal(r.code, 1, r.log);
     assert.match(r.log, /narration is required \(or "camera": false/);
@@ -273,7 +274,7 @@ describe('off camera', { concurrency: 1, timeout: 900000 }, () => {
 });
 
 describe('shared environments, reset, and run status', { concurrency: 1, timeout: 900000 }, () => {
-  test('a shared environment warns about data created without {run.tag}; reset is refused there', async () => {
+  test('a shared environment warns about data created without {run.tag}; reset is refused there', e2e(), async () => {
     const platform = makePlatform({ env: { shared: true, reset: [{ run: 'node -e "0"' }] }, fixtures: {
       untagged: { items: [{ name: 'u', setup: hook('create', 'u'), teardown: hook('delete', 'u') }] },
       tagged: { items: [{ name: 't', setup: { node: 'item.mjs', args: ['create', 't-{run.tag}'] }, teardown: { node: 'item.mjs', args: ['delete', 't-{run.tag}'] } }] },
@@ -291,7 +292,7 @@ describe('shared environments, reset, and run status', { concurrency: 1, timeout
     assert.match(reset.json.error.message, /is shared: it is never reset/);
   });
 
-  test('reset runs the environment hooks; --reset runs them before a run', async () => {
+  test('reset runs the environment hooks; --reset runs them before a run', e2e(), async () => {
     const state = tmp();
     const platform = makePlatform({ env: { reset: [{ node: path.join(platform0(), 'item.mjs'), args: ['create', 'reset-marker'] }] } });
     function platform0() { const d = tmp(); fs.writeFileSync(path.join(d, 'item.mjs'), ITEM); return d; }
@@ -300,7 +301,7 @@ describe('shared environments, reset, and run status', { concurrency: 1, timeout
     assert.ok(fs.existsSync(path.join(state, 'reset-marker')));
   });
 
-  test('a failing dry run is recorded as failed (run.json, runs.jsonl), and latest.json is not moved', async () => {
+  test('a failing dry run is recorded as failed (run.json, runs.jsonl), and latest.json is not moved', e2e(), async () => {
     const r = await runTour({ scenes: okScene([{ click: 'No such thing' }]) });
     assert.equal(r.code, 2, r.log);
     const run = readJson(path.join(r.runDir, 'run.json'));
@@ -309,7 +310,7 @@ describe('shared environments, reset, and run status', { concurrency: 1, timeout
     assert.ok(!fs.existsSync(path.join(path.dirname(r.runDir), 'latest.json')));
   });
 
-  test('platform check --json: not ready is ok false, exit 1, with the stages', async () => {
+  test('platform check --json: not ready is ok false, exit 1, with the stages', e2e(), async () => {
     const dir = path.join(tmp(), 'platforms');
     write(path.join(dir, 'down', 'environments.json'), { default: 'local', local: { baseUrl: 'http://127.0.0.1:9/' } });
     write(path.join(dir, 'down', 'platform.json'), {});

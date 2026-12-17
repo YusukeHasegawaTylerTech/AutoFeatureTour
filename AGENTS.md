@@ -972,4 +972,28 @@ try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mj
 `narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
 `doctor.mjs` checks · `leases.mjs` leases between aft processes (heartbeats, run slots) · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
 decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
-hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results. Tests: `npm test`.
+hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results. Tests: see "Tests" below.
+
+## Tests
+
+```
+npm test                 # unit tier: in-process tests only, under a minute; run it after every change
+npm run test:e2e         # every tier: the real CLI, browser, ffmpeg and voice too; before merging
+node test/run.mjs e2e test/failures.test.mjs     # one file, end-to-end
+```
+
+Tests that start the real CLI, a browser, ffmpeg or a voice are marked end-to-end with `e2e()` from `test/tier.mjs`
+(`describe('…', e2e({ concurrency: 3 }), …)`, `test('…', e2e(), …)`); `npm test` skips them. A new test that runs a
+tour, a session or a stage gets `e2e()`; a test of a function stays in the unit tier. Running a file directly
+(`node --test test/x.test.mjs`) runs both tiers.
+
+`test/run.mjs` keeps the e2e tier from taking over the machine: every test process, and the browsers and encoders it
+starts, runs at below-normal priority; at most `AFT_TEST_FILES` files (default 2) and `AFT_TEST_RUNS` tests per file
+(default 2, capping each describe's `concurrency`) run at once; encodes use `AFT_X264_PRESET=ultrafast` and
+`AFT_FFMPEG_THREADS=2`. Each variable can be set to override it. The last two work for any run (a quick draft video:
+`AFT_X264_PRESET=ultrafast aft run …`); the default encode is x264 `medium` on every core.
+
+Starting a process can take a second or more on some Windows machines, so the run path
+avoids launches it doesn't need: WAV lengths are read from their headers, silent narration is written directly, and
+Playwright loads only when a browser starts. Lease timings can be shortened for tests with `AFT_LEASE_BEAT_MS`,
+`AFT_LEASE_STALE_MS` and `AFT_LEASE_CONFIRM_MS` (default 3000, 30000, 15000; keep stale well above beat).

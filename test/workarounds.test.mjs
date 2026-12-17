@@ -12,6 +12,7 @@ import { trimPlan } from '../src/render.mjs';
 import { mergeWorkarounds, workaroundProblems } from '../src/workarounds.mjs';
 import { startFixture } from './fixture/server.mjs';
 import { findVideo } from '../src/util.mjs';
+import { e2e, cap } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cli = path.join(root, 'src', 'cli.mjs');
@@ -46,8 +47,8 @@ async function tour(steps, { url = '/known', args = [], env, ...extra } = {}) {
   return { code: r.code, log: r.out, out, report: fs.existsSync(rf) ? JSON.parse(fs.readFileSync(rf, 'utf8')) : null };
 }
 
-describe('workarounds', { concurrency: 3, timeout: 900000 }, () => {
-  test('popup at a random moment: dismissed, the step passes, a warning names it', async () => {
+describe('workarounds', cap({ concurrency: 3, timeout: 900000 }), () => {
+  test('popup at a random moment: dismissed, the step passes, a warning names it', e2e(), async () => {
     const r = await tour([{ wait: 0.6 }, { click: 'Save' }, { verify: { text: 'Saved' } }], { url: '/known?popup=1', workarounds: [POPUP], errors: ERRORS });
     assert.equal(r.code, 0, r.log);
     // The page loads twice (the session check, then the scene's url), so the popup can come twice: each is dismissed.
@@ -58,13 +59,13 @@ describe('workarounds', { concurrency: 3, timeout: 900000 }, () => {
     assert.match(fs.readFileSync(path.join(r.out, 'report.md'), 'utf8'), /Known issues \(workarounds\)/);
   });
 
-  test('two stacked known dialogs: newest first, each "Ok" scoped to its own dialog', async () => {
+  test('two stacked known dialogs: newest first, each "Ok" scoped to its own dialog', e2e(), async () => {
     const r = await tour([{ wait: 0.6 }, { click: 'Save' }, { verify: { text: 'Saved' } }], { url: '/known?popup=1&stack=1', workarounds: [POPUP, STORAGE], errors: ERRORS });
     assert.equal(r.code, 0, r.log);
     assert.deepEqual(r.report.workarounds.map(w => w.name).slice(0, 2), ['File Storage popup', 'TCM popup']);
   });
 
-  test('inline error panel matching "errors": tolerated, the run passes with a warning', async () => {
+  test('inline error panel matching "errors": tolerated, the run passes with a warning', e2e(), async () => {
     const r = await tour([{ click: 'Save' }, { verify: { text: 'Saved' } }], { url: '/known?panel=1', workarounds: [PANEL], errors: ERRORS });
     assert.equal(r.code, 0, r.log);
     assert.equal(r.report.workarounds[0].action, 'tolerated');
@@ -72,7 +73,7 @@ describe('workarounds', { concurrency: 3, timeout: 900000 }, () => {
     assert.equal(without.code, 5, 'without the workaround the panel is an APP error');
   });
 
-  test('a matched 5xx is tolerated even with appErrors.network = fail; its body is kept', async () => {
+  test('a matched 5xx is tolerated even with appErrors.network = fail; its body is kept', e2e(), async () => {
     const rule = { name: 'TCM lookup', when: { request: '/api/tcm', status: '5xx' } };
     const r = await tour([{ click: 'Save' }, { verify: { text: 'tcm 503' } }], { url: '/known?tcm=1', workarounds: [rule], appErrors: { network: 'fail' } });
     assert.equal(r.code, 0, r.log);
@@ -82,20 +83,20 @@ describe('workarounds', { concurrency: 3, timeout: 900000 }, () => {
     assert.match(bare.report.firstCause.body ?? '', /down for maintenance/, 'the error response body is kept');
   });
 
-  test('"as": "fail": APP, exit 5, the first cause is the known issue', async () => {
+  test('"as": "fail": APP, exit 5, the first cause is the known issue', e2e(), async () => {
     const r = await tour([{ wait: 0.6 }, { click: 'Save' }], { url: '/known?popup=1', workarounds: [{ ...POPUP, as: 'fail' }], errors: ERRORS });
     assert.equal(r.code, 5, r.log);
     assert.equal(r.report.firstCause.kind, 'workaround');
     assert.equal(r.report.firstCause.name, 'TCM popup');
   });
 
-  test('"times" used up: the next one is a normal error again', async () => {
+  test('"times" used up: the next one is a normal error again', e2e(), async () => {
     const r = await tour([{ click: 'Save' }], { url: '/known?panel=1&two=1', workarounds: [{ name: 'any panel', when: { css: '.error-panel' }, times: 1 }], errors: ERRORS });
     assert.equal(r.code, 5, r.log);
     assert.equal(r.report.workarounds.length, 1, 'one tolerated, the other is an error');
   });
 
-  test('issue absent: no warnings, no firings', async () => {
+  test('issue absent: no warnings, no firings', e2e(), async () => {
     const r = await tour([{ click: 'Save' }, { verify: { text: 'Saved' } }], { workarounds: [POPUP, PANEL], errors: ERRORS });
     assert.equal(r.code, 0, r.log);
     assert.equal(r.report.workarounds.length, 0);
@@ -110,14 +111,14 @@ describe('workarounds', { concurrency: 3, timeout: 900000 }, () => {
   });
 });
 
-describe('other run behaviours', { concurrency: 3, timeout: 900000 }, () => {
-  test('tabs: state selected / unselected, and checked falls back to aria-selected', async () => {
+describe('other run behaviours', cap({ concurrency: 3, timeout: 900000 }), () => {
+  test('tabs: state selected / unselected, and checked falls back to aria-selected', e2e(), async () => {
     const r = await tour([{ verify: { role: 'tab', name: 'Review' }, state: 'selected' }, { click: { role: 'tab', name: 'IBR' } },
       { verify: { role: 'tab', name: 'IBR' }, state: 'checked' }, { verify: { role: 'tab', name: 'Review' }, state: 'unselected' }], { url: '/tabs' });
     assert.equal(r.code, 0, r.log);
   });
 
-  test('goto the URL already open reloads the page', async () => {
+  test('goto the URL already open reloads the page', e2e(), async () => {
     // A hash route: without a reload, the selected tab (UI state) would survive the goto.
     const sel = name => ({ verify: { role: 'tab', name }, state: 'selected' });
     const r = await tour([{ click: { role: 'tab', name: 'IBR' } }, sel('IBR'), { goto: '/tabs#a' }, sel('Review'),
@@ -125,7 +126,7 @@ describe('other run behaviours', { concurrency: 3, timeout: 900000 }, () => {
     assert.equal(r.code, 0, r.log);
   });
 
-  test('a setup hook with "output" provides {data.x} at run time; a missing one is a SCRIPT failure', async () => {
+  test('a setup hook with "output" provides {data.x} at run time; a missing one is a SCRIPT failure', e2e(), async () => {
     const hooks = { setup: [{ node: 'lookup.mjs', output: 'text', as: 'path' }] };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aft-hook-'));
     fs.writeFileSync(path.join(dir, 'lookup.mjs'), 'console.log("/tabs");\n');
@@ -141,7 +142,7 @@ describe('other run behaviours', { concurrency: 3, timeout: 900000 }, () => {
     assert.match(bad.out, /no data value "nope"/);
   });
 
-  test('mocks are refused for "style": "verification"; a mocked scene gets a "simulated data" caption', async () => {
+  test('mocks are refused for "style": "verification"; a mocked scene gets a "simulated data" caption', e2e(), async () => {
     const mock = { mock: '/api/tcm', json: { ok: true } };
     const refused = await tour([mock], { allowMocks: true, style: 'verification' });
     assert.equal(refused.code, 1, refused.log);
@@ -151,7 +152,7 @@ describe('other run behaviours', { concurrency: 3, timeout: 900000 }, () => {
     assert.match(fs.readFileSync(findVideo(r.out, 'vtt'), 'utf8'), /Simulated data/);
   });
 
-  test('long waits are trimmed from the video and listed in timings.json; --no-trim keeps them', async () => {
+  test('long waits are trimmed from the video and listed in timings.json; --no-trim keeps them', e2e(), async () => {
     const steps = [{ waitFor: '#never', state: 'attached', timeout: 2500, optional: true }, { click: 'Save' }];
     const r = await tour(steps, { video: { trimWaitsOver: 1 } });
     assert.equal(r.code, 0, r.log);
@@ -169,7 +170,7 @@ describe('other run behaviours', { concurrency: 3, timeout: 900000 }, () => {
     assert.equal(trimPlan({ start: 0, end: 5, waits: [{ start: 1, end: 4 }] }, { mode: 'off' }).windows.length, 0);
   });
 
-  test('an argument Git Bash rewrote into a Windows path is refused with the fix', async () => {
+  test('an argument Git Bash rewrote into a Windows path is refused with the fix', e2e(), async () => {
     const r = await runCli(['snapshot', '--url', 'C:/Program Files/Git/case/1'], { env: { MSYS_NO_PATHCONV: '' } });
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /MSYS_NO_PATHCONV=1/);

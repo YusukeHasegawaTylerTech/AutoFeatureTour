@@ -41,7 +41,9 @@ export const alive = pid => { if (!pid) return false; try { process.kill(pid, 0)
 
 // ---- Heartbeat: tells a live holder from a dead one whose pid another program got ----------------------------------
 
-const BEAT_MS = 3000, STALE_MS = 30000, CONFIRM_MS = 15000;
+// AFT_LEASE_BEAT_MS / _STALE_MS / _CONFIRM_MS override them (the tests shorten them; keep stale well above beat).
+const ms = (name, def) => (Number(process.env[name]) > 0 ? Number(process.env[name]) : def);
+const BEAT_MS = ms('AFT_LEASE_BEAT_MS', 3000), STALE_MS = ms('AFT_LEASE_STALE_MS', 30000), CONFIRM_MS = ms('AFT_LEASE_CONFIRM_MS', 15000);
 /** This process, uniquely (a pid is reused; pid + start time isn't). */
 export const procToken = `${host}-${process.pid}-${Math.round(Date.now() - process.uptime() * 1000).toString(36)}`;
 const beatsDir = () => path.join(locksDir(), 'beats');

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { scrub } from '../src/triage.mjs';
 import { startFixture } from './fixture/server.mjs';
 import { findVideo, videoName } from '../src/util.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cli = path.join(root, 'src', 'cli.mjs');
@@ -54,7 +55,7 @@ function assertBundle(out, { page = true, stuck = false } = {}) {
   for (const k of ['What failed', 'Why we think so', 'First cause', 'Look next', 'Criteria so far']) assert.match(md, new RegExp(k));
 }
 
-describe('failure modes', { concurrency: 3, timeout: 900000 }, () => {
+describe('failure modes', e2e({ concurrency: 3, timeout: 900000 }), () => {
   test('passing run: exit 0, report, no bundle', async () => {
     const r = await tour([{ fill: 'Name', text: 'Ann' }, { click: { role: 'button', name: 'Save' } }, { verify: { text: 'Saved Ann' } }]);
     assert.equal(r.code, 0, r.log);

@@ -8,6 +8,7 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { evidence, findings, review, verdict } from '../src/review.mjs';
 import { startFixture } from './fixture/server.mjs';
+import { e2e } from './tier.mjs';
 
 const check = (spec, extra = {}) => ({ scene: 'scene-01', step: 1, action: 'verify', kind: 'check', spec, ok: true, criteria: ['1'], ...extra });
 const raw = (extra = {}) => ({ story: { acceptanceCriteria: ['It works'] }, scenes: [{ title: 'A', narration: 'a', criteria: [1], steps: [] }], ...extra });
@@ -107,7 +108,7 @@ function runCli(args, env) {
   });
 }
 
-describe('story workarounds', { timeout: 300000 }, () => {
+describe('story workarounds', e2e({ timeout: 300000 }), () => {
   test('a platform tour may declare its own workaround; marked as an issue it reads "passed with known issues"', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aft-review-'));
     const pdir = path.join(dir, 'platforms', 'fx');

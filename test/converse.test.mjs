@@ -11,6 +11,7 @@ import { applyAnswers, decideProposal, draftTour, finish, newConversation, parse
 import { check } from '../src/schema.mjs';
 import { startFixture } from './fixture/server.mjs';
 import Ajv2020 from 'ajv/dist/2020.js';
+import { e2e } from './tier.mjs';
 
 const conversationSchema = (() => { const a = new Ajv2020({ strict: false }); a.addSchema(readJsonAt('schemas/common.schema.json')); return a.compile(readJsonAt('schemas/conversation.schema.json')); })();
 function readJsonAt(rel) { return JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', rel), 'utf8')); }
@@ -195,7 +196,7 @@ function cli(args, env) {
   });
 }
 
-describe('aft generate --converse / aft converse (fixture app)', { timeout: 300000 }, () => {
+describe('aft generate --converse / aft converse (fixture app)', e2e({ timeout: 300000 }), () => {
   test('start, probe on the stage, answer, finish: a valid tour, the stage ended', async () => {
     const base = tmp();
     const p = path.join(base, 'platforms', 'app');

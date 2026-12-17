@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
 import { ariaRole, Capture, collapse } from '../src/capture.mjs';
+import { E2E, e2e } from './tier.mjs';
 
 const ORIGIN = 'http://capture.test';
 const PAGES = {
@@ -22,7 +23,7 @@ const PAGES = {
 };
 
 let browser;
-before(async () => { browser = await chromium.launch(); });
+before(async () => { if (E2E) browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
 async function open() {
@@ -37,7 +38,7 @@ async function open() {
 }
 
 describe('capture', { timeout: 120000 }, () => {
-  test('person\'s actions → steps', async () => {
+  test('person\'s actions → steps', e2e(), async () => {
     const { context, page } = await open();
     const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aft-cap-'));
     const cap = new Capture(page, { outDir, baseUrl: `${ORIGIN}/` });

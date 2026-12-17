@@ -8,6 +8,7 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { childArgs, expandTours } from '../src/batch.mjs';
 import { startFixture } from './fixture/server.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aft-batch-'));
@@ -57,7 +58,7 @@ describe('batch helpers', () => {
   });
 });
 
-describe('aft batch', { concurrency: 1, timeout: 900000 }, () => {
+describe('aft batch', e2e({ concurrency: 1, timeout: 900000 }), () => {
   test('one reset, then every tour in its own run folder; exit = the first failure; batch.json and batch.md', async () => {
     const platform = makePlatform();
     const ok1 = tour(platform, 'one'), bad = tour(platform, 'two', [{ click: 'No such thing' }]), ok3 = tour(platform, 'three');

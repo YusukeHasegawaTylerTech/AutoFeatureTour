@@ -7,7 +7,57 @@ export function requireFfmpeg() {
     if (!which(tool)) throw new Error(`${tool} not found on PATH (winget install Gyan.FFmpeg)`);
 }
 
+/**
+ * An uncompressed .wav's length from its header (fmt's byte rate, data's size), or null if the header doesn't say
+ * (streamed, compressed, damaged). Saves an ffprobe launch per scene, which costs a second or more on some machines.
+ */
+export function wavSeconds(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const buf = Buffer.alloc(20);
+    if (fs.readSync(fd, buf, 0, 12, 0) < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return null;
+    let pos = 12, byteRate = 0;
+    while (pos + 8 <= size) {
+      fs.readSync(fd, buf, 0, 20, pos);
+      const id = buf.toString('ascii', 0, 4), len = buf.readUInt32LE(4);
+      if (id === 'fmt ') {
+        if (![1, 3, 0xfffe].includes(buf.readUInt16LE(8))) return null; // PCM, float, extensible: bytes per second hold
+        byteRate = buf.readUInt32LE(16);
+      } else if (id === 'data') {
+        if (!byteRate || !len || len === 0xffffffff) return null;
+        return Math.min(len, size - pos - 8) / byteRate;
+      }
+      pos += 8 + len + (len % 2);
+    }
+    return null;
+  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+/** Seconds of 48 kHz mono 16-bit silence, written directly (no ffmpeg launch). */
+export function writeSilentWav(file, seconds, rate = 48000) {
+  const bytes = Math.round(seconds * rate) * 2;
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0, 'ascii'); head.writeUInt32LE(36 + bytes, 4); head.write('WAVE', 8, 'ascii');
+  head.write('fmt ', 12, 'ascii'); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 2, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36, 'ascii'); head.writeUInt32LE(bytes, 40);
+  fs.writeFileSync(file, Buffer.concat([head, Buffer.alloc(bytes)]));
+}
+
+/**
+ * x264 settings for every encode. AFT_X264_PRESET (default medium) trades size for speed, e.g. ultrafast for tests;
+ * AFT_FFMPEG_THREADS caps the threads each ffmpeg uses (default: all cores), so several encodes at once don't take
+ * the whole machine.
+ */
+export function x264(crf) {
+  const threads = Number(process.env.AFT_FFMPEG_THREADS) > 0 ? ['-threads', String(Number(process.env.AFT_FFMPEG_THREADS))] : [];
+  return ['-c:v', 'libx264', '-preset', process.env.AFT_X264_PRESET || 'medium', '-crf', String(crf), ...threads];
+}
+
 export async function duration(file) {
+  if (/\.wav$/i.test(file)) { const s = wavSeconds(file); if (s != null) return s; }
   const out = await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', file], { capture: true });
   return parseFloat(out.trim().split(/\r?\n/)[0]);
 }
@@ -58,7 +108,7 @@ export function trimPlan(scene, { mode = 'cut', over = 1.5, speed = 4, leadIn = 
  */
 export async function cutClips(recording, timings, clipsDir) {
   fs.mkdirSync(clipsDir, { recursive: true });
-  const enc = ['-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p'];
+  const enc = ['-an', ...x264(18), '-pix_fmt', 'yuv420p'];
   for (const t of timings) {
     const out = path.join(clipsDir, `${t.id}.mp4`);
     const windows = t.trim?.windows ?? [];
@@ -128,7 +178,7 @@ export async function muxScene({ scene, clip, image, frames, outDir, size = [192
   await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-i', scene.wav,
     '-filter_complex', `${video};[1:a]aresample=48000,aformat=channel_layouts=stereo,apad[a]`,
     '-map', '[v]', '-map', '[a]', '-t', num(length),
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-c:a', 'aac', '-b:a', '160k', `${scene.id}.mp4`], { cwd: outDir });
+    ...x264(20), '-c:a', 'aac', '-b:a', '160k', `${scene.id}.mp4`], { cwd: outDir });
   return { file: `${scene.id}.mp4`, length };
 }
 
@@ -146,7 +196,7 @@ export async function concat(segments, outDir, name = 'tour.mp4') {
  * the filter); ass may be a list, drawn in order. The audio is copied.
  */
 export async function burnCaptions(input, ass, output, cwd) {
-  await run('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', [ass].flat().map(a => `subtitles=${a}`).join(','), '-c:v', 'libx264', '-preset', 'medium', '-crf', '20',
+  await run('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', [ass].flat().map(a => `subtitles=${a}`).join(','), ...x264(20),
     '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', output], { cwd });
 }
 

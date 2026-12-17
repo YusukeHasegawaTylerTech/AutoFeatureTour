@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startFixture } from './fixture/server.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let app;
@@ -31,7 +32,7 @@ function aft(args, env = {}) {
 
 const parsed = r => { assert.ok(r.doc, `stdout is not one JSON document:\n${r.out}\n--- stderr:\n${r.err}`); assert.equal(r.doc.schema, 'aft-cli/1'); return r.doc; };
 
-describe('agent primitives', { concurrency: 3, timeout: 600000 }, () => {
+describe('agent primitives', e2e({ concurrency: 3, timeout: 600000 }), () => {
   test('--json: a passing run and a failing run, data on stdout, logs on stderr, exit code in the envelope', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aft-json-'));
     const file = path.join(dir, 'tour.json');

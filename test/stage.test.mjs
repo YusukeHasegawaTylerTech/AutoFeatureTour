@@ -9,6 +9,7 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { rangeFor, stagePoint } from '../src/stage.mjs';
 import { startFixture } from './fixture/server.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aft-stage-'));
@@ -79,7 +80,7 @@ describe('stage points', () => {
   });
 });
 
-describe('aft stage', { concurrency: 1, timeout: 600000 }, () => {
+describe('aft stage', e2e({ concurrency: 1, timeout: 600000 }), () => {
   test('until scene 1: data set up and kept live; try-step works on it; end undoes in reverse', async () => {
     const s = setup(two);
     const r = await s.stage('--until-scene', '1');
@@ -166,7 +167,7 @@ describe('aft stage', { concurrency: 1, timeout: 600000 }, () => {
   });
 });
 
-describe('aft run --from-stage', () => {
+describe('aft run --from-stage', e2e(), () => {
   test('records from the stage on: no setup again, the stage\'s captured values and tag, earlier scenes left out', async () => {
     const t = setup([
       { title: 'Create', narration: 'Create it.', url: '/ok', steps: [{ capture: { role: 'heading', name: 'Fixture' }, as: 'h' }] },

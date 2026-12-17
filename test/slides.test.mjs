@@ -10,6 +10,7 @@ import { isSlide, narrationWarnings, needsBrowser, outline, revealTimes, servePa
 import { spokenText } from '../src/script.mjs';
 import { loadTourJson } from '../src/declarative.mjs';
 import { check, writeSchemaCopy } from '../src/schema.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aft-slides-'));
@@ -131,7 +132,7 @@ test('aft schema --write puts a copy beside a file outside the checkout', () => 
   assert.ok(fs.existsSync(path.join(dir, '.aft-schemas', 'common.schema.json')));
 });
 
-test('aft validate of a slides-only tour draws every slide, with no browser target', () => {
+test('aft validate of a slides-only tour draws every slide, with no browser target', e2e(), () => {
   const dir = tmp();
   const file = write(dir, 'v.tour.json', { name: 'v', style: 'explainer', scenes: [
     { title: 'One', narration: 'First.', slide: { subtitle: 'a' } }, { title: 'Two', narration: 'Second.', slide: { bullets: ['b'] } }] });
@@ -143,7 +144,7 @@ test('aft validate of a slides-only tour draws every slide, with no browser targ
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'run', 'validation.json'), 'utf8')).review, null);
 });
 
-test('generate --from writes an explainer tour from a document', () => {
+test('generate --from writes an explainer tour from a document', e2e(), () => {
   const dir = tmp();
   const doc = path.join(dir, 'notes.md');
   fs.writeFileSync(doc, '# Notes\n\nIntro.\n\n## One\n\n- a\n\n## Two\n\n- b\n');
@@ -213,7 +214,7 @@ test('round 4: front matter, directives, H1 split, flow from prose, glyph tones 
   assert.match(h, /<tr class="warn"/);
 });
 
-test('scratch --from --update keeps hand edits and takes the document\'s changes', () => {
+test('scratch --from --update keeps hand edits and takes the document\'s changes', e2e(), () => {
   const dir = tmp();
   const doc = path.join(dir, 'd.md');
   fs.writeFileSync(doc, '# Deck\n\nIntro.\n\n## One\n\n- a\n\nSay: first.\n\n## Two\n\n- b\n\nSay: second.\n');
@@ -255,7 +256,7 @@ test('round 5: glyphs come off the text, Layout: bullets, reveal rule, captions,
   assert.match(m.slideHtml({ number: 1, title: 't', slide: { chart: scenes[3].slide.chart } }), /class="cbar ok"/);
 });
 
-test('voices: per scene in the tour and in markdown; short names resolve', async () => {
+test('voices: per scene in the tour and in markdown; short names resolve', e2e(), async () => {
   const m = await import('../src/slides.mjs');
   assert.deepEqual(check('tour', { voice: 'Zira', rate: 1, scenes: [{ title: 'A', narration: 'n', voice: 'David', rate: -2, slide: {} }] }), []);
   assert.ok(check('tour', { rate: 20, scenes: [{ title: 'A', narration: 'n' }] }).length);
@@ -274,7 +275,7 @@ test('voices: per scene in the tour and in markdown; short names resolve', async
   }
 });
 
-test('round 6: currency before the number, repeated titles, shared slides beside the document come along', async () => {
+test('round 6: currency before the number, repeated titles, shared slides beside the document come along', e2e(), async () => {
   const m = await import('../src/slides.mjs');
   const c = m.chartOf('Small | $6.77\nBig | $338.25');
   assert.equal(c.unit, '$');
@@ -295,7 +296,7 @@ test('round 6: currency before the number, repeated titles, shared slides beside
   } finally { fs.rmSync(path.join(root, 'out', 'scratch', name), { recursive: true, force: true }); }
 });
 
-test('--update pairs scenes by section, not title; an invalid merge is refused and nothing is written', () => {
+test('--update pairs scenes by section, not title; an invalid merge is refused and nothing is written', e2e(), () => {
   const dir = tmp();
   const doc = path.join(dir, 'd.md');
   const write1 = extra => fs.writeFileSync(doc, `# Deck\n\nIntro.\n\n## Foundry: one\n\n- a\n\nSay: one.\n${extra}\n## Foundry: two\n\n\`\`\`chart\nA | 1\nB | 2\n\`\`\`\n\nSay: two.\n\n## Cost: three\n\n- **5 MB** a day\n- **9 MB** a week\n\nSay: three.\n`);
@@ -329,7 +330,7 @@ test('--update pairs scenes by section, not title; an invalid merge is refused a
   } finally { fs.rmSync(path.join(root, 'out', 'scratch', name), { recursive: true, force: true }); }
 });
 
-test('multi-platform tours: a scene on another platform uses its URL and its own saved login, in the same browser', async () => {
+test('multi-platform tours: a scene on another platform uses its URL and its own saved login, in the same browser', e2e(), async () => {
   const http = await import('node:http');
   const serve = handler => new Promise(r => { const s = http.createServer(handler); s.listen(0, '127.0.0.1', () => r(s)); });
   // Platform "a": the tour's app, no login. Platform "b": its page needs a session cookie, which its login sets.
@@ -409,7 +410,7 @@ test('findings: the tour\'s findings document becomes <run>/findings/ (md, json,
   assert.deepEqual(t, { head: ['', 'Finding', 'Status'], rows: [['F-1', 'It fits', 'confirmed ✓'], ['F-2', 'It is slow', 'refuted ✗']] });
 });
 
-test('scratch decks live in out/scratch and carry a findings.md', () => {
+test('scratch decks live in out/scratch and carry a findings.md', e2e(), () => {
   const name = `t-out-${process.pid}`;
   try {
     const r = JSON.parse(cli(['scratch', name]).stdout);

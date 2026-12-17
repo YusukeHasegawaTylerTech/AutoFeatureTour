@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startFixture } from './fixture/server.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aft-leases-'));
@@ -18,6 +19,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Every test process gets its own lease file: set before the module loads, since locksDir() reads it on each call.
 const LOCKS = tmp();
 process.env.AFT_LOCK_DIR = LOCKS;
+// Heartbeats every 0.3 s, stale after 5 s, dropped after 1 s of seeing it stale (normally 3 s, 30 s, 15 s): the same
+// rules, without waiting half a minute. Child processes (holders, the CLI) get them through the environment.
+Object.assign(process.env, { AFT_LEASE_BEAT_MS: '300', AFT_LEASE_STALE_MS: '5000', AFT_LEASE_CONFIRM_MS: '1000' });
 const L = await import('../src/leases.mjs');
 const { runInUse, Ledger } = await import('../src/ledger.mjs');
 const { earlierOpen } = await import('../src/fixtures.mjs');
@@ -205,7 +209,7 @@ function cli(args, env = {}) {
   });
 }
 
-describe('aft with other aft processes', { concurrency: 1, timeout: 900000 }, () => {
+describe('aft with other aft processes', e2e({ concurrency: 1, timeout: 900000 }), () => {
   let app;
   before(async () => { app = await startFixture(); });
   after(() => app?.close());

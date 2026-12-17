@@ -12,7 +12,8 @@
   },
   "scripts": {
     "tour": "node src/cli.mjs",
-    "test": "node --test --import ./test/setup.mjs",
+    "test": "node test/run.mjs unit",
+    "test:e2e": "node test/run.mjs e2e",
     "schemas": "node src/schema-defs.mjs --write",
     "ui": "node ui/server.mjs",
     "start": "node start.mjs"

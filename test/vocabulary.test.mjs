@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startFixture } from './fixture/server.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let app;
@@ -37,7 +38,7 @@ async function vocab(steps, { url = '/vocab', ...extra } = {}) {
   return { ...r, report: report.filter(s => s.scene === 'scene-01') };
 }
 
-describe('step vocabulary', { concurrency: 3, timeout: 600000 }, () => {
+describe('step vocabulary', e2e({ concurrency: 3, timeout: 600000 }), () => {
   test('every step type works', async () => {
     const steps = [
       { click: { role: 'button', name: 'Open', within: { role: 'region', name: 'Panel B' } } },
@@ -113,7 +114,7 @@ describe('step vocabulary', { concurrency: 3, timeout: 600000 }, () => {
 });
 
 // After the block above, not alongside it: more browsers at once would squeeze its tight waitFor timeouts.
-describe('captured values, pinned bars, text case', { concurrency: 2, timeout: 600000 }, () => {
+describe('captured values, pinned bars, text case', e2e({ concurrency: 2, timeout: 600000 }), () => {
   test('capture and {vars.x}; clicks under a fixed footer; text checks against CSS capitals', async () => {
     const r = await vocab([
       { capture: '#code', as: 'code' },

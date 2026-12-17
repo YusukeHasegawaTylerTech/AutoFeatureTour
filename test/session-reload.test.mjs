@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { Tour } from '../src/recorder.mjs';
+import { e2e } from './tier.mjs';
 
 let server, base, dir;
 before(async () => {
@@ -16,7 +17,7 @@ before(async () => {
 });
 after(() => { server.closeAllConnections(); server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-test('loadSession adds cookies and local storage, keeps the other ones and the video', { timeout: 60000 }, async () => {
+test('loadSession adds cookies and local storage, keeps the other ones and the video', e2e({ timeout: 60000 }), async () => {
   const t = new Tour({ outDir: dir, narration: [{ id: 'scene-01', seconds: 0.2 }], viewport: { width: 320, height: 240 } });
   await t.start({ trace: false, cursor: false });
   await t.page.goto(base + '/');

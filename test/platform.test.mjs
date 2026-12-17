@@ -11,6 +11,7 @@ import { composeTour, ConfigError, missingCredentials } from '../src/declarative
 import { expandSteps, homeOf, initPlatform, loadPlatform } from '../src/platform.mjs';
 import { exportTour, importTour } from '../src/exchange.mjs';
 import { startFixture } from './fixture/server.mjs';
+import { e2e } from './tier.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aft-plat-'));
@@ -137,7 +138,7 @@ describe('platforms', () => {
     } finally { delete process.env.AFT_PLATFORMS; }
   });
 
-  test('export → import: fragments inlined, code files carried, {data.x} kept, missing fixtures named, no overwrite', () => {
+  test('export → import: fragments inlined, code files carried, {data.x} kept, missing fixtures named, no overwrite', e2e(), () => {
     const { dir } = makePlatform();
     const file = tourFile(dir, { name: 'ex', env: 'qa', fixtures: ['person', 'other'], scenes: scene([
       { use: 'save-name', with: { name: '{data.name}' } }, { use: 'saved', with: { expect: 'x' } }]) });
@@ -201,7 +202,7 @@ async function runTour(steps, extra = {}) {
   return { code: r.code, log: r.out, out, report: fs.existsSync(rf) ? JSON.parse(fs.readFileSync(rf, 'utf8')) : null };
 }
 
-describe('code steps and fragments in a run', { concurrency: 3, timeout: 600000 }, () => {
+describe('code steps and fragments in a run', e2e({ concurrency: 3, timeout: 600000 }), () => {
   const save = [{ use: 'save-name', with: { name: '{data.name}' } }];
 
   test('fragments, fixture data and hooks, and a passing code check: exit 0', async () => {
@@ -278,7 +279,7 @@ describe('code steps and fragments in a run', { concurrency: 3, timeout: 600000 
   });
 });
 
-describe('signInAs: switching accounts partway through a tour', { timeout: 600000 }, () => {
+describe('signInAs: switching accounts partway through a tour', e2e({ timeout: 600000 }), () => {
   test('two roles in one run: each switch loads that role\'s saved login, steps report the account', async () => {
     const { dir } = makePlatform(app.url + '/');
     const as = user => ({ steps: [{ goto: '/login' }, { fill: '#user', text: user }, { fill: '#pass', text: 'hunter2-fixture', secret: true }, { click: { role: 'button', name: 'Sign in' } }] });
