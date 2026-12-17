@@ -1131,8 +1131,18 @@
       ]
     },
     "trace": {
-      "type": "boolean",
-      "description": "false: no trace.zip (it holds network traffic and DOM)."
+      "description": "The Playwright trace: true or \"on-failure\" (default): a trace only for a failed run (trace-failed.zip); \"always\": trace.zip on every run; false: none (it holds network traffic, cookies and DOM). --trace always|on-failure|off for one run.",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "always",
+            "on-failure"
+          ]
+        }
+      ]
     },
     "allowMocks": {
       "type": "boolean",
@@ -1150,6 +1160,34 @@
       "type": "object",
       "description": "Post-processing of the recording.",
       "properties": {
+        "size": {
+          "enum": [
+            "small",
+            "balanced",
+            "archive"
+          ],
+          "description": "How the final video is encoded: \"small\" (1280×720, x264 CRF 26, 48 kbps mono audio: for chat and email), \"balanced\" (default: 1920×1080, CRF 23, 64 kbps), \"archive\" (1920×1080, CRF 18, 128 kbps, every frame kept). small and balanced drop repeated frames (a still page, a slide), so they cost almost nothing. --size for one run."
+        },
+        "codec": {
+          "enum": [
+            "h264",
+            "av1"
+          ],
+          "description": "The video codec: \"h264\" (default, plays everywhere) or \"av1\" (SVT-AV1, about 40% smaller; needs an ffmpeg with libsvtav1, else a warning and h264). --codec for one run."
+        },
+        "loudnorm": {
+          "description": "The narration's loudness in LUFS (default -16: EBU R128 loudnorm, measured first), or false to keep it as the voice made it. Silent narration is never normalised.",
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -70,
+              "maximum": -5
+            },
+            {
+              "const": false
+            }
+          ]
+        },
         "trimWaits": {
           "enum": [
             "cut",

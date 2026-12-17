@@ -37,7 +37,11 @@ Claude can also write the script for you directly from the command line (needs C
 aft all --story examples/stories/TODO-202.md --platform todomvc --llm claude
 ```
 
-The video lands in `out/<story>/<run>/`.
+The video lands in `out/<story>/<run>/`. It is made in one encode, at 1080p with mono narration at a steady
+loudness; `--size small` makes a 720p file for chat and email, `--codec av1` a smaller one still (if ffmpeg has
+SVT-AV1). After a video is made the run folder keeps the video, its captions, the reports and `footage.mp4` (what
+`--reuse` takes); `--keep-intermediates` keeps everything that made it. The Playwright trace is kept only when a run
+fails (`trace-failed.zip`; `--trace always` keeps one every time).
 
 ## Learn more
 

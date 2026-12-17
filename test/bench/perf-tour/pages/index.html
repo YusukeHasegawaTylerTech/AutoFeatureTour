@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Weekly report</title>
+<style>
+  body { font: 18px/1.5 "Segoe UI", system-ui, sans-serif; margin: 0; background: #f4f6fa; color: #1b2a41; }
+  header { background: #1b2a41; color: #fff; padding: 18px 40px; font-size: 22px; font-weight: 600; }
+  main { padding: 32px 40px; max-width: 980px; }
+  button { font: inherit; padding: 10px 22px; border: 0; border-radius: 6px; background: #2f6fde; color: #fff; cursor: pointer; margin-right: 12px; }
+  table { border-collapse: collapse; margin-top: 24px; width: 100%; background: #fff; }
+  th, td { border-bottom: 1px solid #dde3ee; padding: 10px 14px; text-align: left; }
+  .busy { margin-top: 24px; color: #6b7a90; }
+  #status { margin-top: 18px; font-weight: 600; color: #1d7a46; }
+</style>
+</head>
+<body>
+<header>Weekly report (synthetic data)</header>
+<main>
+  <h1>Requests this week</h1>
+  <p>Load the report, check the numbers, then save it.</p>
+  <button id="load">Load report</button>
+  <button id="save" disabled>Save report</button>
+  <div id="area"></div>
+  <p id="status" role="status"></p>
+</main>
+<script>
+  const area = document.getElementById('area');
+  document.getElementById('load').onclick = () => {
+    area.innerHTML = '<p class="busy" aria-busy="true">Loading…</p>';
+    // A slow page: the wait is trimmed from the video.
+    setTimeout(() => {
+      area.innerHTML = '<table aria-label="Report"><thead><tr><th>Team</th><th>Opened</th><th>Closed</th></tr></thead><tbody>' +
+        '<tr><td>North</td><td>42</td><td>39</td></tr><tr><td>South</td><td>31</td><td>35</td></tr><tr><td>West</td><td>18</td><td>17</td></tr>' +
+        '</tbody></table><p>Report ready</p>';
+      document.getElementById('save').disabled = false;
+    }, 2500);
+  };
+  document.getElementById('save').onclick = () => { document.getElementById('status').textContent = 'Saved'; };
+</script>
+</body>
+</html>

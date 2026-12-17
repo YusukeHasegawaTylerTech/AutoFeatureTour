@@ -242,7 +242,13 @@ const mask = obj('Blurred in the page before anything is recorded (video, screen
 });
 const viewport = obj('Browser size in CSS pixels (default 1440×810).', { width: { type: 'integer' }, height: { type: 'integer' } }, { required: ['width', 'height'] });
 const pronounce = { type: 'object', additionalProperties: { type: 'string' }, description: 'Narration substitutions: written form → how to say it ("SQL": "sequel").' };
+const trace = { description: 'The Playwright trace: true or "on-failure" (default): a trace only for a failed run (trace-failed.zip); "always": trace.zip on every run; false: none (it holds network traffic, cookies and DOM). --trace always|on-failure|off for one run.',
+  oneOf: [{ type: 'boolean' }, { enum: ['always', 'on-failure'] }] };
 const video = obj('Post-processing of the recording.', {
+  size: { enum: ['small', 'balanced', 'archive'], description: 'How the final video is encoded: "small" (1280×720, x264 CRF 26, 48 kbps mono audio: for chat and email), "balanced" (default: 1920×1080, CRF 23, 64 kbps), "archive" (1920×1080, CRF 18, 128 kbps, every frame kept). small and balanced drop repeated frames (a still page, a slide), so they cost almost nothing. --size for one run.' },
+  codec: { enum: ['h264', 'av1'], description: 'The video codec: "h264" (default, plays everywhere) or "av1" (SVT-AV1, about 40% smaller; needs an ffmpeg with libsvtav1, else a warning and h264). --codec for one run.' },
+  loudnorm: { description: 'The narration\'s loudness in LUFS (default -16: EBU R128 loudnorm, measured first), or false to keep it as the voice made it. Silent narration is never normalised.',
+    anyOf: [{ type: 'number', minimum: -70, maximum: -5 }, { const: false }] },
   trimWaits: { enum: ['cut', 'speed', 'off'], description: 'Long waits (page loads, busy indicators, waitFor, waitForResponse, dismissed known issues): cut them (default), speed them up, or keep them. The narration is never cut. --no-trim keeps them for one run.' },
   trimWaitsOver: num('Only waits longer than this many seconds (default 1.5).', { minimum: 0 }),
   speed: num('With "speed": how much faster (default 4).', { minimum: 1 }),
@@ -412,7 +418,7 @@ export const SCHEMAS = {
       fixtures: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' }, description: 'Fixtures from the platform\'s fixtures/: data ({data.x}), setup/teardown and off-camera steps.' },
       story, scenes: { type: 'array', minItems: 1, items: scene, description: 'The scenes, in order.' },
       timeouts, retries: num('Retries for actions that time out (default 1).'), onError: { enum: ['fail', 'skip'], description: '"skip": an action that can\'t be done is skipped (checks still fail). Default fail.' },
-      hooks, voice: str('The narrator: an installed voice (aft voices lists them); a short name works ("Zira"). --voice overrides it; the voice of a scene wins over both.'), rate: num('Speaking rate, -10 (slow) to 10 (fast); default 0. --rate overrides it.', { minimum: -10, maximum: 10 }), pronounce, viewport, trace: bool('false: no trace.zip (it holds network traffic and DOM).'),
+      hooks, voice: str('The narrator: an installed voice (aft voices lists them); a short name works ("Zira"). --voice overrides it; the voice of a scene wins over both.'), rate: num('Speaking rate, -10 (slow) to 10 (fast); default 0. --rate overrides it.', { minimum: -10, maximum: 10 }), pronounce, viewport, trace,
       allowMocks: bool('Permit "mock" steps. Mocked responses are listed in the report; scenes a mock answered in get a "simulated data" caption. Refused for "style": "verification".'),
       mocks: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' }, description: 'Mock sets from the platform\'s mocks/ folder, applied off camera before the first scene (needs allowMocks).' },
       video,
@@ -435,7 +441,7 @@ export const SCHEMAS = {
     properties: { ...$schemaProp, comment: str('A note for people.'), ready, errors, appErrors, ignore: appErrors.properties.ignore, mask, pronounce, viewport, slides: slideStyle, voice: str('The default narrator for the tours of this platform (aft voices lists them).'), rate: num('Default speaking rate, -10 to 10.', { minimum: -10, maximum: 10 }),
       ignoreHTTPSErrors: bool('Accept self-signed certificates.'), startPath: str('Where sessions and discovery start (default /).'),
       discover: obj('Discovery hints.', { paths: { type: 'array', items: { type: 'string' }, description: 'Extra paths to crawl.' } }),
-      concurrency, timeouts, retries: num('Retries for actions that time out (default 1).'), trace: bool('false: no trace.zip.'), video, workarounds, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
+      concurrency, timeouts, retries: num('Retries for actions that time out (default 1).'), trace, video, workarounds, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
   }),
   environments: file('environments', 'AutoFeatureTour environments (platforms/<name>/environments.json)', 'Where the app runs: one entry per environment, plus "default".', {
     type: 'object', properties: { ...$schemaProp, default: str('The environment used when none is given.') },
