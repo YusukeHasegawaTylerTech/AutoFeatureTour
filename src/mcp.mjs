@@ -302,6 +302,8 @@ const flag = (argv, name, v) => {
   if (v === true) argv.push(`--${name}`); else argv.push(`--${name}`, String(v));
   return argv;
 };
+/** bookends: true → --bookends, false → --no-bookends, unset → nothing (the tour's or platform's setting). */
+const bookendsFlag = (argv, v) => { if (v === true) argv.push('--bookends'); else if (v === false) argv.push('--no-bookends'); return argv; };
 const appFlags = (argv, a) => { flag(argv, 'platform', a.platform); flag(argv, 'target', a.target); flag(argv, 'role', a.role); flag(argv, 'base-url', a.baseUrl); return argv; };
 const clampWait = (w, d) => Math.min(600, Math.max(0, Number.isFinite(Number(w)) ? Number(w) : d));
 
@@ -555,12 +557,14 @@ export function tools() {
     schemaOnly: S.bool('Only the schema check (any definition file)'),
     reset: S.bool('Run the environment\'s reset hooks first (local environments only)'),
     freshLogin: S.bool('Sign in again even if a saved login works'),
+    bookends: S.bool('true: add title, criteria, results and closing slides from the story (--bookends); false: none (--no-bookends); unset: the tour\'s or platform\'s setting'),
     wait: waitProp,
   }, (a, ctx) => {
     const file = tourArg(ctx, a);
     if (!a.schemaOnly) refuseProduction(ctx.policy, { ...a, tour: file });
     const argv = appFlags(['validate', file], a);
     flag(argv, 'schema-only', a.schemaOnly); flag(argv, 'reset', a.reset); flag(argv, 'fresh-login', a.freshLogin);
+    if (!a.schemaOnly) bookendsFlag(argv, a.bookends);
     return cliTool(ctx, argv, { tool: 'aft_validate', wait: a.wait ?? (a.schemaOnly ? 60 : 45) });
   }, { required: ['tour'], openWorld: true });
 
@@ -578,6 +582,7 @@ export function tools() {
     fromStage: S.any('true or a stage name: record from a live aft_stage of this tour'), fromScene: S.int('With fromStage: the first scene to record', { minimum: 1 }),
     fromStep: S.int('Steps before this run fast and unpaced', { minimum: 1 }), untilStep: S.int('Stop after this step (no video)', { minimum: 1 }),
     reset: S.bool('Run the environment\'s reset hooks first'), freshLogin: S.bool('Sign in again'), allowDraft: S.bool('Record a script with unresolved scenes'),
+    bookends: S.bool('true: add title, criteria, results and closing slides from the story (--bookends); false: none (--no-bookends); unset: the tour\'s or platform\'s setting'),
     wait: waitProp,
   }, (a, ctx) => {
     const file = tourArg(ctx, a);
@@ -589,16 +594,18 @@ export function tools() {
     if (a.timeline === false) argv.push('--no-timeline'); else flag(argv, 'timeline', a.timeline);
     if (a.reuse) flag(argv, 'reuse', a.reuse === true ? true : resolvePath(ctx.policy, String(a.reuse), { what: 'run folder' }));
     if (a.fromStage) flag(argv, 'from-stage', a.fromStage);
+    bookendsFlag(argv, a.bookends);
     return cliTool(ctx, argv, { tool: 'aft_run', wait: a.wait });
   }, { required: ['tour'], openWorld: true });
 
   def('aft_render', 'Narration over slides, clips or title cards, no browser: a preview of a tour, or the video of a deck of slides. slidesOnly: just the slide pictures (slides/index.html), in seconds.', {
     tour: tourProp, slidesOnly: S.bool('Only draw the slides'),
     speech: S.str('sapi, piper or silent', { enum: ['sapi', 'piper', 'silent'] }), voice: S.str('A narrator'), rate: S.int('-10..10', { minimum: -10, maximum: 10 }),
+    bookends: S.bool('true: add title, criteria, results and closing slides from the story (--bookends); false: none (--no-bookends); unset: the tour\'s or platform\'s setting'),
     wait: waitProp,
   }, (a, ctx) => {
     const argv = ['render', tourArg(ctx, a)];
-    flag(argv, 'slides-only', a.slidesOnly); flag(argv, 'speech', a.speech); flag(argv, 'voice', a.voice); flag(argv, 'rate', a.rate);
+    flag(argv, 'slides-only', a.slidesOnly); flag(argv, 'speech', a.speech); flag(argv, 'voice', a.voice); flag(argv, 'rate', a.rate); bookendsFlag(argv, a.bookends);
     return cliTool(ctx, argv, { tool: 'aft_render', wait: a.wait ?? (a.slidesOnly ? 120 : 45) });
   }, { required: ['tour'] });
 
