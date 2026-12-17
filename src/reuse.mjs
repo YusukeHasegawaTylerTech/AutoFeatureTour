@@ -8,17 +8,24 @@
 // (the app has to reach that state), fast and unpaced (--from-step), and their old clips replace the new footage. When
 // no browser scene changed, the browser isn't started at all: the run's checks are the earlier run's (said in the
 // report). Slides are always drawn and narrated afresh; they never need the browser.
+//
+// Audiences (src/audiences.mjs): the narration fingerprinted is the one the audience's run speaks (applyAudience puts
+// it in raw.scenes[i].narration), so a scene is recorded once per distinct spoken narration, and bestSource() picks,
+// among earlier runs (another audience's), the one whose footage covers the most scenes. Declaring audiences or voice
+// roles is presentation: it never invalidates footage by itself.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spokenText } from './script.mjs';
+import { rateFor, voiceFor } from './tts.mjs';
+import { applyAudience, audienceDefsFor, audienceRunName, resolveAudience } from './audiences.mjs';
 
 const SCHEMA = 'aft-reuse/1';
 
 /** Keys of a composed tour that don't change what the browser does or shows. */
 const PRESENTATION = new Set(['$schema', 'name', 'title', 'description', 'story', 'review', 'findings', 'slides', 'style', 'comment',
-  'voice', 'rate', 'pronounce', 'scenes', 'video', 'stage', 'warnings']);
+  'voice', 'rate', 'pronounce', 'scenes', 'video', 'stage', 'warnings', 'audiences', 'voices', 'audience', 'voiceRoles']);
 
 const hash = v => crypto.createHash('sha256').update(typeof v === 'string' ? v : stable(v)).digest('hex').slice(0, 16);
 
@@ -152,21 +159,52 @@ export function preview(fresh, old, dir, { force = [], titles = [] } = {}) {
   return { run: dir, all: p.all, changed: p.changed, scenes };
 }
 
-/** The voice settings `aft run` uses with no --voice / --rate / --tail (what the UI's MAKE VIDEO runs). */
-export const defaultSpeech = (s, d) => ({ voice: s.voice ?? d.voice ?? null, rate: Number(s.rate ?? d.rate ?? 0), tail: s.hold ?? 0.75 });
+/**
+ * Among earlier finished recordings (dirs), the one whose footage this run can reuse most of: { dir, plan, exact },
+ * or null when none reuses any scene. load(file) → def, for runs made before reuse.json; speech as for fingerprints().
+ * On a tie the first of dirs wins.
+ */
+export function bestSource(fresh, dirs, { load, speech, force = [] } = {}) {
+  let best = null;
+  for (const dir of dirs ?? []) {
+    if (!dir || !fs.existsSync(dir) || !usable(dir)) continue;
+    let src;
+    try { src = sourceFingerprints(dir, load, speech); } catch { src = null; }
+    if (!src) continue;
+    const p = plan(fresh, src.fp, dir, { force });
+    if (p.scenes.length && (!best || p.scenes.length > best.plan.scenes.length)) best = { dir, plan: p, exact: src.exact };
+  }
+  return best;
+}
+
+/**
+ * The voice settings `aft run` uses with no --voice / --rate / --tail (what the UI's MAKE VIDEO runs): the scene's,
+ * the audience's (d.audience), the tour's; "@role" voices through d.voiceRoles (an unknown role: the value as written).
+ */
+export const defaultSpeech = (s, d) => {
+  let voice;
+  try { voice = voiceFor({ scene: s, audience: d.audience, tour: d.voice, roles: d.voiceRoles ?? {} }); } catch { voice = s.voice ?? d.audience?.voice ?? d.voice; }
+  const rate = rateFor({ scene: s, audience: d.audience, tour: d.rate });
+  return { voice: voice ?? null, rate: Number.isFinite(rate) ? rate : Number(s.rate ?? d.rate ?? 0) || 0, tail: s.hold ?? 0.75 };
+};
 
 /**
  * The UI's reuse panel: for a tour file, the newest finished recording of it under outRoot and preview() against it.
- * null when there is none (nothing to reuse yet).
+ * null when there is none (nothing to reuse yet). audience (a name): that audience's runs (out/<name>-<audience>/),
+ * fingerprinted with its narration.
  */
-export async function previewFor({ file, toolRoot, outRoot, env, force = [] }) {
+export async function previewFor({ file, toolRoot, outRoot, env, force = [], audience }) {
   const { loadTourJson } = await import('./declarative.mjs');
-  const load = f => loadTourJson(f, { env, toolRoot });
+  const withAudience = d => {
+    if (audience && audience !== 'default') applyAudience(d, resolveAudience(audience, audienceDefsFor(d, { toolRoot })));
+    return d;
+  };
+  const load = f => withAudience(loadTourJson(f, { env, toolRoot }));
   const def = load(file);
   if (def.needsBrowser === false) return { slidesOnly: true, scenes: [] };
   const safe = s => String(s).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'tour';
   const name = def.story?.id && !def.name.startsWith(def.story.id) ? `${def.story.id}-${def.name}` : def.name;
-  const base = path.join(outRoot, safe(name));
+  const base = path.join(outRoot, safe(audienceRunName(name, audience)));
   if (!fs.existsSync(base)) return null;
   const dir = findSource(true, path.join(base, '(new)'));
   if (!dir) return null;
