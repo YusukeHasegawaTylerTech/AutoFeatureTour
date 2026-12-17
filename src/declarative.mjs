@@ -52,6 +52,8 @@ import { Failure } from './failures.mjs';
 import { fillArtifacts, runSteps, settle, StopRun } from './steps.mjs';
 import { freePort } from './util.mjs';
 import { isSlide, needsBrowser, resolveSlideUses, servePages, slideImage } from './slides.mjs';
+import { bookendScenes, templateTitle } from './slide-templates.mjs';
+import { imageSpecs, plannedCaptures, takeCaptures } from './slide-capture.mjs';
 
 /** Opens a sign-in check page; a load timeout is an APP failure (as for a goto step), not a tool error. */
 async function openCheckPage(page, url, timeout, where) {
@@ -90,7 +92,7 @@ export function validate(cfg, file) {
   if (!Array.isArray(cfg.scenes) || !cfg.scenes.length) problems.push('scenes must be a non-empty array');
   (cfg.scenes ?? []).forEach((s, i) => {
     if (!s.title) problems.push(`scenes[${i}].title is required`);
-    if (!s.narration && s.camera !== false) problems.push(`scenes[${i}].narration is required (or "camera": false: an off-camera scene)`);
+    if (!s.narration && s.camera !== false && !s.slide?.template) problems.push(`scenes[${i}].narration is required (or "camera": false: an off-camera scene)`);
     if (s.steps && !Array.isArray(s.steps)) problems.push(`scenes[${i}].steps must be an array`);
     if (isSlide(s)) for (const k of ['steps', 'url', 'camera'])
       if (k in s && !(k === 'steps' && !s.steps?.length)) problems.push(`scenes[${i}]: a slide scene has no "${k}" (it is drawn, not recorded)`);
@@ -248,14 +250,39 @@ function finishSteps(cfg, file, dirs) {
   return cfg;
 }
 
+/** A slide look's logo or font that names a file (a / or \ in it, or a file extension), made absolute against dir. */
+function slideStyleFiles(style, dir) {
+  if (!style || typeof style !== 'object') return {};
+  const out = { ...style };
+  for (const k of ['logo', 'font']) {
+    const v = out[k];
+    if (typeof v !== 'string' || !v || path.isAbsolute(v) || /^(?:https?|data|file):/i.test(v)) continue;
+    if (/[\\/]/.test(v) || /\.[A-Za-z0-9]{2,5}$/.test(v.trim())) out[k] = path.resolve(dir, v.trim());
+  }
+  return out;
+}
+
 /** Loads tour.json as a tour definition the CLI can run, like a .tour.mjs module. */
-export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
+export function loadTourJson(file, { env, baseUrl, role, toolRoot, bookends } = {}) {
   const raw = readTourJson(file);
   const composed = composeTour(raw, { file, toolRoot, env, baseUrl, role });
   const cfg0 = composed.cfg;
   // Shared slides ("slide": { "use": … }), filled in before anything checks the scenes.
   try { resolveSlideUses(raw.scenes, { dir: path.dirname(path.resolve(file)), platformDir: composed.platform?.dir }); } catch (e) { throw new ConfigError(`${file}: ${e.message}`); }
   (cfg0.scenes ?? []).forEach((s, i) => { const r = raw.scenes[i]; if (r?.slideFrom) Object.assign(s, { slide: r.slide, narration: s.narration ?? r.narration }); });
+  // Each scene's number as written in the file (bookends, inserted below, have none).
+  let written = raw.scenes.map((_, i) => i + 1);
+  // Bookends: standard slides from the story before and after the tour's own scenes (--bookends > the tour > the platform).
+  const be = bookends ?? raw.bookends ?? composed.platform?.platform?.bookends ?? false;
+  if (be) {
+    const { start, end } = bookendScenes(be, { story: raw.story });
+    const copy = list => list.map(x => structuredClone(x));
+    raw.scenes = [...copy(start), ...raw.scenes, ...copy(end)];
+    cfg0.scenes = [...copy(start), ...(cfg0.scenes ?? []), ...copy(end)];
+    written = [...start.map(() => null), ...written, ...end.map(() => null)];
+  }
+  // A template scene needs no title: the template's own.
+  for (const list of [raw.scenes, cfg0.scenes ?? []]) for (const s of list) if (s.slide?.template) s.title ??= templateTitle(s.slide.template, s.slide);
   validate(cfg0, file);
   const dir = path.dirname(path.resolve(file));
   // "pages": the tour's own static site, served on a free port for each run (its baseUrl unless one is given).
@@ -264,9 +291,15 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
   if (findingsFile && !fs.existsSync(findingsFile)) throw new ConfigError(`${file}: "findings" document ${findingsFile} not found`);
   const pagesDir = cfg0.pages ? path.resolve(dir, cfg0.pages) : null;
   if (pagesDir && !fs.existsSync(path.join(pagesDir))) throw new ConfigError(`${file}: "pages" folder ${pagesDir} not found`);
-  for (const [i, s] of raw.scenes.entries()) if (s.slide?.image) {
-    try { slideImage(s.slide.image, dir); } catch (e) { throw new ConfigError(`${file}: scenes[${i}].slide: ${e.message}`); }
+  // Slide images that are files must exist; captures and stills are made by the run.
+  for (const [i, s] of raw.scenes.entries()) for (const { spec } of imageSpecs(s.slide)) {
+    const f = typeof spec === 'string' ? spec : spec?.file;
+    if (f == null) continue;
+    try { slideImage(f, dir); } catch (e) { throw new ConfigError(`${file}: scenes[${(written[i] ?? i + 1) - 1}].slide: ${e.message}`); }
   }
+  // The slide look: the platform's (a team's brand), the tour's over it key by key; logo and font files made absolute.
+  const slides = { ...slideStyleFiles(composed.platform?.platform?.slides, composed.platform?.dir ?? dir), ...slideStyleFiles(raw.slides, dir) };
+  cfg0.slides = slides;
   // What a run of it holds while it runs, so runs at the same time don't break each other (src/leases.mjs).
   // A deck of slides never touches an app: nothing to hold.
   const claims = needsBrowser(cfg0.scenes) ? runClaims(cfg0, { platform: composed.platform?.name, env: composed.env, untagged: createsUntagged(cfg0) }) : [];
@@ -284,9 +317,11 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
     viewport: cfg0.viewport,
     mask: cfg0.mask,
     video: cfg0.video,
-    scenes: raw.scenes.map((s, i) => ({ number: i + 1, title: s.title, narration: s.narration ?? '', offCamera: s.camera === false, ...(s.slide ? { slide: s.slide } : {}), ...(s.hold != null ? { hold: s.hold } : {}), ...(s.voice ? { voice: s.voice } : {}), ...(s.rate != null ? { rate: s.rate } : {}) })),
+    scenes: raw.scenes.map((s, i) => ({ number: i + 1, written: written[i], title: s.title, narration: s.narration ?? '', offCamera: s.camera === false, ...(s.slide ? { slide: s.slide } : {}), ...(s.hold != null ? { hold: s.hold } : {}), ...(s.voice ? { voice: s.voice } : {}), ...(s.rate != null ? { rate: s.rate } : {}) })),
     /** How slide scenes look (src/slides.mjs), and the static pages folder, if any. */
-    slides: cfg0.slides ?? {},
+    slides,
+    /** The bookends in effect (false: none). */
+    bookends: be,
     pagesDir,
     findingsFile,
     /** false: every scene is a slide, so nothing needs a browser, an app or a login. */
@@ -431,6 +466,9 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot } = {}) {
             // A slide is drawn, not recorded (src/slides.mjs): nothing happens in the browser for it.
             if (isSlide(s)) {
               if (ctx.range?.scenes !== undefined && i >= ctx.range.scenes) throw new StopRun(ctx.range.scenes ? `stopped after scene ${ctx.range.scenes}` : 'stopped after setup');
+              // Its images that capture the app: shot now, off camera (between scene windows, so never filmed).
+              if (plannedCaptures([s]).length)
+                await takeCaptures(t, s, { sceneId: id, baseUrl: opts.baseUrl, opts, outDir: ctx.outDir, report: ctx.report, dryRun: ctx.dryRun, log });
               continue;
             }
             // A stage's stop point by scene: range.scenes = n runs the first n scenes (0: setup only).
