@@ -155,3 +155,35 @@ describe('agent primitives', e2e({ concurrency: 3, timeout: 600000 }), () => {
     assert.deepEqual(none.data.sessions, []);
   });
 });
+
+// locate() answers what a step would act on: the same element resolve() finds, with within / frame / nth.
+describe('locate agrees with resolve', e2e({ timeout: 120000 }), () => {
+  test('{ within } and { nth } resolve the same element in locate() as in a step', async () => {
+    const { chromium } = await import('playwright');
+    const { locate } = await import('../src/session.mjs');
+    const { resolve } = await import('../src/steps.mjs');
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`<table>
+        <tr><td>Alpha</td><td><button id="e1">Edit</button></td></tr>
+        <tr><td>Beta</td><td><button id="e2">Edit</button></td></tr>
+        <tr><td>Gamma</td><td><button id="e3">Edit</button><button id="e3b">Edit</button></td></tr></table>
+        <iframe srcdoc="<button id='f1'>Pay</button>"></iframe>`);
+      await page.frameLocator('iframe').locator('#f1').waitFor();
+      const used = async t => { const l = await locate(page, t); assert.ok(l.resolved, JSON.stringify(l)); return l.matches.find(m => m.index === l.uses)?.id; };
+      const real = async t => (await resolve(page, t, { timeout: 2000 })).evaluate(e => e.id);
+      for (const t of [
+        { role: 'button', name: 'Edit', within: { role: 'row', hasText: 'Beta' } },
+        { role: 'button', name: 'Edit', nth: 2 },
+        { role: 'button', name: 'Edit', nth: 1, within: { role: 'row', hasText: 'Gamma' } },
+        { role: 'button', name: 'Pay', frame: 'iframe' },
+      ]) assert.equal(await used(t), await real(t), JSON.stringify(t));
+      assert.equal(await used({ role: 'button', name: 'Edit', within: { role: 'row', hasText: 'Beta' } }), 'e2');
+      const missing = await locate(page, { role: 'button', name: 'Edit', within: { role: 'row', hasText: 'Delta' } });
+      assert.equal(missing.resolved, false);
+      const tooFar = await locate(page, { role: 'button', name: 'Edit', nth: 9 });
+      assert.equal(tooFar.resolved, false);
+    } finally { await browser.close(); }
+  });
+});
