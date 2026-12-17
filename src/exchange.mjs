@@ -19,6 +19,22 @@ const wrap = fn => (...a) => { try { return fn(...a); } catch (e) { throw e inst
 
 import { findingIds, readNotes } from './notes.mjs';
 
+/**
+ * A slide with each of its image files mapped through fn (slide.image and slide.images[]: a string, or an image
+ * object's "file"; captures and stills are left as they are). Returns a new slide; never throws on an odd shape.
+ */
+export function mapSlideFiles(slide, fn) {
+  if (!slide || typeof slide !== 'object') return slide;
+  const one = img => (typeof img === 'string' ? fn(img) : img && typeof img === 'object' && typeof img.file === 'string' ? { ...img, file: fn(img.file) } : img);
+  const out = { ...slide };
+  if (slide.image != null) out.image = one(slide.image);
+  if (Array.isArray(slide.images)) out.images = slide.images.map(one);
+  return out;
+}
+
+/** A slide look's logo or font that is a file (not a font-family list or a URL). */
+const styleFile = v => typeof v === 'string' && !!v && !/^(?:https?|data|file):/i.test(v) && (/[\\/]/.test(v) || /\.[A-Za-z0-9]{2,5}$/.test(v.trim()));
+
 export const EXPORT_SCHEMA = 'aft-export/1';
 const SAFE = /^[A-Za-z0-9_-]+$/;
 
@@ -91,9 +107,21 @@ function exportTourImpl(source, { toolRoot, outRoot = path.join(toolRoot, 'out')
   // A tour's own static pages make it stand-alone: imports go into a platform, which refuses "pages".
   if (raw.pages) throw new PlatformError(`${file}: a tour with "pages" is stand-alone and can't be imported into a platform; share its run's source/ folder instead (aft run <run>/source/<tour>.json)`);
   const { platform: _p, env: _e, ...tour } = raw;
-  // Slide images travel embedded, like upload files.
-  tour.scenes = raw.scenes.map(s => ({ ...s, ...(s.slide?.image ? { slide: { ...s.slide, image: embed(path.resolve(dir, s.slide.image), 'slide') } } : {}),
+  // Slide images (and the tour's logo and font files) travel embedded, like upload files.
+  const embedSlideFile = f => {
+    const abs = path.resolve(dir, f);
+    if (!fs.existsSync(abs)) throw new PlatformError(`${file}: slide image "${f}" not found (looked in ${dir})`);
+    return embed(abs, 'slide');
+  };
+  tour.scenes = raw.scenes.map(s => ({ ...s, ...(s.slide ? { slide: mapSlideFiles(s.slide, embedSlideFile) } : {}),
     ...(s.steps ? { steps: flatten(s.steps) } : {}) }));
+  if (raw.slides) {
+    tour.slides = { ...raw.slides };
+    for (const k of ['logo', 'font']) if (styleFile(raw.slides[k])) {
+      const abs = path.resolve(dir, raw.slides[k].trim());
+      if (fs.existsSync(abs)) tour.slides[k] = embed(abs, 'slide');
+    }
+  }
   const doc = {
     schema: EXPORT_SCHEMA,
     name: raw.name,
@@ -126,7 +154,8 @@ function importTourImpl(bundleFile, { toolRoot, platform, name, force = false })
   if (fs.existsSync(tourFile) && !force) throw new PlatformError(`${tourFile} exists; pass --force to replace it, or --name <other>`);
 
   const rel = f => `${name}-files/${f}`;
-  const scenes = doc.tour.scenes.map(s => ({ ...s, ...(s.slide?.image ? { slide: { ...s.slide, image: rel(s.slide.image) } } : {}), steps: (s.steps ?? []).map(st => ({
+  const embedded = f => (typeof f === 'string' && Object.hasOwn(doc.files ?? {}, f) ? rel(f) : f);
+  const scenes = doc.tour.scenes.map(s => ({ ...s, ...(s.slide ? { slide: mapSlideFiles(s.slide, embedded) } : {}), steps: (s.steps ?? []).map(st => ({
     ...st,
     ...(st.code ? { code: rel(st.code) } : {}),
     ...(st.upload ? { files: [st.files].flat().map(rel) } : {}),
@@ -135,6 +164,7 @@ function importTourImpl(bundleFile, { toolRoot, platform, name, force = false })
   const last = doc.source?.last;
   const note = `Imported from ${from} (${doc.source?.file ?? '?'}), exported ${doc.exportedAt}${last ? `; there: ${last.command} ${last.result ?? last.status} at ${last.at}` : ''}. Fragments are inlined as they were there.`;
   const tour = { $schema: '../../../schemas/tour.schema.json', ...doc.tour, name, platform, comment: [doc.tour.comment, note].filter(Boolean).join(' '), scenes };
+  if (doc.tour.slides) { tour.slides = { ...doc.tour.slides }; for (const k of ['logo', 'font']) if (tour.slides[k] != null) tour.slides[k] = embedded(tour.slides[k]); }
 
   const missing = [
     ...(doc.requires?.fixtures ?? []).filter(f => !fs.existsSync(path.join(p.dir, 'fixtures', `${f}.json`))).map(f => `fixture "${f}" (platforms/${platform}/fixtures/${f}.json)`),
