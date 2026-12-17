@@ -1,6 +1,6 @@
 // The UI server (ui/server.mjs) as a black box: a throwaway checkout (--root) with one platform and one run, the
 // server on a free port, and plain HTTP. Covers the token, path limits, write-only secrets, the trash (delete and
-// restore), the ledger summary, {data.x} values and the schema endpoint.
+// restore), the ledger summary, {data.x} values, the schema endpoint and make.json (aft make's progress).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { makeArgs } from '../ui/public/make.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const write = (file, v) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof v === 'string' ? v : JSON.stringify(v, null, 2)); };
@@ -159,6 +160,44 @@ describe('ui server', () => {
     assert.equal(job.status, 200);
     // Let the child exit before the checkout is removed.
     for (let i = 0; i < 50 && !(await req(`/api/jobs/${job.json.id}`)).json.done; i++) await new Promise(r => setTimeout(r, 100));
+  });
+
+  test('jobs: make and heal are allowed commands; unknown ones are refused', async () => {
+    assert.equal((await req('/api/jobs', { method: 'POST', body: { args: ['nope'] } })).status, 400);
+    for (const args of [['make', '--help']]) {   // heal is in the same list; one CLI start is enough
+      const job = await req('/api/jobs', { method: 'POST', body: { args } });
+      assert.equal(job.status, 200, args[0]);
+      for (let i = 0; i < 100 && !(await req(`/api/jobs/${job.json.id}`)).json.done; i++) await new Promise(r => setTimeout(r, 100));
+    }
+  });
+
+  test('/api/make: a run folder\'s make.json, only under out/', async () => {
+    const run = 'TODO-9/20261217-100000-mk01', rd = path.join(root, 'out', ...run.split('/'));
+    const doc = { schema: 'aft-make/1', ref: 'TODO-9', story: { id: 'TODO-9', title: 'Clear completed', criteria: ['a'] }, phase: 'repairing', round: 2, rounds: 4,
+      startedAt: '2026-12-17T10:00:00Z', updatedAt: '2026-12-17T10:01:00Z', result: null };
+    write(path.join(rd, 'make.json'), doc);
+    for (const q of [`out/${run}`, rd]) {
+      const r = await req(`/api/make?run=${encodeURIComponent(q)}`);
+      assert.equal(r.status, 200, q);
+      assert.deepEqual([r.json.schema, r.json.phase, r.json.round, r.json.run], ['aft-make/1', 'repairing', 2, run]);
+    }
+    const latest = await req('/api/make/latest');
+    assert.equal(latest.status, 200);
+    assert.equal(latest.json.run, run);
+    write(path.join(root, 'platforms', 'demo', 'make.json'), doc);
+    for (const bad of ['platforms/demo', '.', '', 'out/../platforms/demo', path.join(root, 'platforms', 'demo')])
+      assert.equal((await req(`/api/make?run=${encodeURIComponent(bad)}`)).status, 403, bad);
+    assert.equal((await req(`/api/make?run=${encodeURIComponent(`out/${RUN}`)}`)).status, 404);
+    fs.rmSync(path.join(root, 'out', 'TODO-9'), { recursive: true, force: true });
+    fs.rmSync(path.join(root, 'platforms', 'demo', 'make.json'));
+  });
+
+  test('the make box: a key or a link is the ticket; pasted text is the story', () => {
+    assert.deepEqual(makeArgs({ ref: ' TODO-202 ' }), ['make', 'TODO-202']);
+    assert.deepEqual(makeArgs({ ref: 'https://example.atlassian.net/browse/TODO-202', app: 'http://localhost:3000/', publish: true }),
+      ['make', 'https://example.atlassian.net/browse/TODO-202', '--app', 'http://localhost:3000/', '--publish']);
+    assert.deepEqual(makeArgs({ ref: 'As a user\nI can clear completed tasks', app: ' ' }), ['make', '--text', 'As a user\nI can clear completed tasks']);
+    assert.deepEqual(makeArgs({ ref: 'Users can clear completed tasks' }), ['make', '--text', 'Users can clear completed tasks']);
   });
 
   test('stages: read from .sessions/stage-*.json, with the run status, never the control token or port', async () => {
