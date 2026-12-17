@@ -46,6 +46,12 @@ function folderHash(dir) {
 
 const isSlide = s => !!s.slide;
 
+// "zoom": false on a step (or a scene) only says where the polished look may zoom in; it changes nothing the browser
+// does or shows, so it is left out of the fingerprint and never makes --reuse record a scene again. (Fragments are
+// expanded by the time a tour is loaded, so its steps are flat; nested step lists, like a fragment's, are stripped too.)
+const noZoom = v => (Array.isArray(v) ? v.map(noZoom) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'zoom').map(([k, x]) => [k, k === 'steps' ? noZoom(x) : x])) : v);
+const stepsKey = steps => (steps ?? []).map(noZoom);
+
 /**
  * Fingerprints of a loaded tour (loadTourJson: def.raw has the composed settings and the expanded steps).
  * speech(scene, def): { voice, rate, tail } that says a scene (as configured: names, not resolved voices). Returns { schema, context, scenes: [{ number, id, browser,
@@ -58,7 +64,7 @@ export function fingerprints(def, speech) {
     const number = i + 1, id = `scene-${String(number).padStart(2, '0')}`;
     if (isSlide(s)) return { number, id, browser: false, filmed: s.camera !== false, steps: 0, key: null };
     const sp = speech(s, def) ?? {};
-    const key = hash({ context, url: s.url ?? null, platform: s.platform ?? null, camera: s.camera ?? null, steps: s.steps ?? [],
+    const key = hash({ context, url: s.url ?? null, platform: s.platform ?? null, camera: s.camera ?? null, steps: stepsKey(s.steps),
       ...(s.camera === false ? {} : { said: spokenText(s.narration ?? '', def.pronounce), voice: sp.voice ?? null, rate: sp.rate ?? 0, tail: sp.tail ?? null }) });
     return { number, id, browser: true, filmed: s.camera !== false, steps: (s.steps ?? []).length, key };
   });

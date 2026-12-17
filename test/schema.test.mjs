@@ -75,3 +75,17 @@ test('a generated tour.json names its schema', async () => {
   assert.deepEqual(check('tour', doc), []);
   assert.equal(tour.$schema, doc.$schema);
 });
+
+test('the look: video keys, "zoom": false and "at" word anchors validate; bad values are named by path', () => {
+  const tour = (video = {}, steps = [{ click: 'Save' }]) => ({ scenes: [{ title: 't', narration: 'n', steps }], video });
+  assert.deepEqual(check('tour', tour({ look: 'polished', zoom: { max: 2 }, frame: false, cards: true, music: 'm.mp3', loudness: -16, chapters: true })), []);
+  assert.deepEqual(check('tour', tour({ look: 'plain', cursor: { size: 40 }, transitions: { seconds: 0.5, kind: 'dissolve' }, pushIn: false,
+    cards: { title: true, end: false }, music: { file: 'm.mp3', volume: 0.2 }, loudness: false, frame: { background: ['#112233', '#445566'] } })), []);
+  assert.deepEqual(check('tour', { scenes: [{ title: 't', narration: 'n', zoom: false, steps: [{ at: 'word:Export' }, { click: 'Save', zoom: false }, { at: 'word:Export#2' }] }] }), []);
+  const p = check('tour', tour({ zoom: { max: 5 }, transitions: { kind: 'spin' } }, [{ at: 'Export' }]));
+  for (const re of [/^scenes\[0\]\.steps\[0\]\.at: expected a number/, /^video\.zoom\.max: must be <= 3$/, /^video\.transitions\.kind: expected one of "fade"/])
+    assert.ok(p.some(x => re.test(x)), `no problem matching ${re}:\n${p.join('\n')}`);
+  assert.equal(p.length, 3, p.join('\n'));
+  assert.ok(check('tour', tour({ look: 'fancy' })).some(x => /^video\.look: expected one of "plain", "polished"$/.test(x)));
+  assert.ok(check('tour', tour({ frame: true })).length, 'frame: true is not a setting');
+});
