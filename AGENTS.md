@@ -996,7 +996,7 @@ the app shot **off camera during the run**, after the scene before it: `url` (a 
 new page of the run's browser, else it is the main page as the previous scene left it. The `highlight` element's box
 becomes the image's first annotation (`label`, `style`); `"crop": "element"` keeps only that element and `pad` pixels
 around it (default 24; the default `viewport` keeps the visible page); `waitFor` waits for an element first. The
-platform's `mask` is applied, as it is to the video. Captures are written to `<run>/captures/<id>.png` (`<id>`:
+platform's `mask` is applied, as it is to the video, and the recorder's cursor dot is left out. Captures are written to `<run>/captures/<id>.png` (`<id>`:
 `scene-NN-<k>`, the k-th image of the scene) and listed in `<run>/captures.json` (schema `aft-captures/1`: each
 capture's id, scene, index, hash, url, file, size, crop, highlight box and target boxes). `--reuse` takes a reused
 scene's captures from the earlier run while they are unchanged. `{ "still": 3 }` (or a scene title) uses the run's

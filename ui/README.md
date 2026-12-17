@@ -40,6 +40,13 @@ then opens the UI in an Edge/Chrome app window. A server started that way (`--ex
   (↶ drop last, ⏹ STOP: the AI writes the narration); any later message refines the scenes; ✔ USE THESE SCENES checks
   every step and puts them in the editor (then SAVE). Closing the panel keeps the conversation (💬 CONTINUE). "One go,
   no questions" is the old one-shot generate. It sends the story, the app's screens and what the live pages show to Claude.
+- **Slides** (a panel in the tour editor, `ui/public/slides-editor.js`): the standard slide templates as a gallery
+  (`GET /api/slide-templates`, from `src/slide-templates.mjs`), click one to insert it; each slide's fields as a form
+  from the schema; images dropped in or chosen are saved under the tour's `images/`, never over a file
+  (`POST /api/slide-image`: png, jpg, gif, webp or svg, at most 20 MB, platform tours and tours under `out/` only); boxes
+  and arrows drawn on a file image with the mouse become its `annotations` (`GET /api/tour-asset` serves the image);
+  scenes reorder with ↑ ↓ or by dragging; a live preview of one slide with its fit warnings (`POST /api/slide-preview`, about a second;
+  a binding with no value yet shows as `‹story.id›`). Narration is typed by hand.
 - **Script list** (the start page, also `#/browse`): every script as a tile (works / needs fixing / not tried); a script's page has CHECK IT (dry run), MAKE
   VIDEO and EDIT, and explains a failure in plain words with one next step (USE the suggested name, FIX IT, …).
 - **EXPORT / IMPORT** (dev to QA): EXPORT on a script's page runs `aft export` and downloads its `.aft.json`

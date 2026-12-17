@@ -183,7 +183,8 @@ export async function takeCaptures(t, scene, { sceneId, baseUrl, opts = {}, outD
       const clip = crop === 'element' ? padded(hlBox, Number(cap.pad ?? 24), vp) : vp;
       const rel = `captures/${id}.png`;
       const mask = (t.mask?.selectors ?? []).map(s => page.locator(s)); // on top of the in-page blur
-      await page.screenshot({ path: path.join(outDir, rel), clip, mask, timeout: 10000 });
+      // The recorder's cursor dot (src/recorder.mjs, #tour-cursor) is for the video, not for a still.
+      await page.screenshot({ path: path.join(outDir, rel), clip, mask, style: '#tour-cursor { display: none !important; }', timeout: 10000 });
       const boxes = [];
       for (const loc of found) boxes.push(loc ? boxToFraction(await loc.boundingBox(), clip) : null);
       writeEntry(outDir, { id, scene: sceneId, index, hash: captureHash(spec), url: page.url(), file: rel, width: Math.round(clip.width), height: Math.round(clip.height),
