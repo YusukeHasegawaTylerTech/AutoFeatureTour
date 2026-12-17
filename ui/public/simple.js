@@ -4,6 +4,7 @@
 import { filmedScenes, mountMarkers, sceneStarts } from './media.js';
 import { mountLiveStages, mountStage, stageButton } from './stage.js';
 import { conversation } from './converse.js';
+import { makeBox } from './make.js';
 import { leftoverBanner, looksLive, setupBanner } from './setup.js';
 
 export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES }) {
@@ -494,7 +495,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
       const last = new Map();
       for (const r of runs) { if (!VERDICT_COMMANDS.has(r.command)) continue; const k = rel(r.input?.[0]); if (k && !last.has(k)) last.set(k, r); }
       // The start page: every app with its scripts, a "new script" tile closing each app's row, and "new app" last.
-      $app.innerHTML = `<div class="page-title">Your scripts</div>
+      $app.innerHTML = `<div id="make"></div><div class="page-title">Your scripts</div>
         <div id="setup"></div><div id="leftover"></div>
         ${ps.length ? dropZoneHtml(null) : ''}
         <div id="live-stages"></div>
@@ -511,6 +512,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
             <li><b>Write a script:</b> scenes of what to show and what the narrator says, or paste a user story and let the AI draft them.</li>
             <li><b>Check it, then make the video:</b> CHECK IT tries every step without recording; MAKE VIDEO records it.</li></ol>
           <div class="actions"><a class="chunky mid c-green" href="#/newapp"><span class="icon">✚</span>SET UP MY APP</a></div></div>`}`;
+      $app.querySelector('#make').append(makeBox({ h, api, send, fileUrl, render }));
       setupBanner($app.querySelector('#setup'), { h, send, runJob }).catch(() => {});
       leftoverBanner($app.querySelector('#leftover'), { api, runJob }).catch(() => {});
       wireIcons($app, () => render());
