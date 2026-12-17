@@ -25,7 +25,17 @@ node src/cli.mjs doctor                       # or `aft doctor` after -Link / np
 
 `install.ps1` is idempotent: winget installs Node 22+ and ffmpeg if missing, `npm ci` when node_modules is out of
 date, `npx playwright install chromium`, `npm link` with `-Link`, then `doctor`. Elsewhere: Node 22+, ffmpeg, then
-`npm ci && npx playwright install chromium --with-deps`.
+`npm ci && npx playwright install chromium --with-deps`. `aft setup [browser|ffmpeg]` downloads what doctor says is
+missing without winget: Playwright's Chromium, and (Windows) ffmpeg into `<data>/tools/ffmpeg/` (gyan.dev's essentials
+build, else BtbN's GitHub build, SHA-256 checked; `AFT_FFMPEG_URL` for a mirror), which the CLI puts first on PATH. A
+failed download says why (`data.problem`: certificate, busy, offline, blocked, proxy, checksum) and what to do.
+
+**Desktop app** (`desktop/`, see `desktop/README.md`): the same UI as `aft ui` as a Windows app (Electron), with the
+engine inside; `npm run dist` there makes a per-user installer. Its data lives in `%LOCALAPPDATA%\AutoFeatureTour`:
+`AFT_HOME` moves the data (platforms/, out/, auth/, .sessions/, .locks/, models/, tools/, .env) away from the code
+(`src/home.mjs`; unset, it is the checkout, as always). `AFT_BROWSER_CHANNEL=chromium` runs headless with the full
+Chromium (no headless shell); `=msedge` records with the machine's Edge (`src/browser.mjs`). The CLI trusts the
+Windows certificate store as well as Node's own (networks that inspect TLS).
 
 | doctor says | fix |
 |---|---|
@@ -36,6 +46,7 @@ date, `npx playwright install chromium`, `npm link` with `-Link`, then `doctor`.
 | Speech: Piper (warn) | only for `--speech piper`: `aft voices --install-piper` (needs Python 3.9+) |
 | claude CLI (warn) | only for `--llm claude`; install Claude Code |
 | claude signed in (warn) | `claude auth login` (or run `claude` once); only for `--llm claude`, checked with `claude auth status` |
+| ffmpeg / browser missing, no winget | `aft setup ffmpeg` / `aft setup browser` (the UI's ☰ › Setup page has buttons for both) |
 | platforms | informational: the platforms found, or none yet (`platforms/` is git-ignored, so a fresh clone has none: `aft platform init <name>`) |
 | `<platform>: …` | that platform's own requirements; see `platforms/<name>/README.md` (`aft doctor --platform <name>` makes them required) |
 
@@ -56,6 +67,7 @@ aft run      my.tour.json --timeline                            # a thin bar of 
 aft all      --story story.md --platform todomvc --llm claude                # story → script → dry run → video
 aft batch    platforms/todomvc/tours/ --reset --speech silent                # several tours in order, one reset first
 aft ui                                                                       # the local web UI (ui/README.md); Ctrl+C stops it
+aft mcp                                                                      # the commands as MCP tools for an agent (stdio); --http for a team (see MCP server)
 start.cmd                                                                    # or `node start.mjs`: the UI in its own window, reusing a running server; a server it started stops when the last UI window closes
 ```
 
@@ -678,6 +690,71 @@ aft stage end <name> [--keep] --json
   artifacts.json, `screens/stage.png`; `latest.json` is never touched. `aft stage list` and the UI's `GET /api/stages`
   read `.sessions/stage-*.json` (never the control token).
 
+### MCP server: the same tools for any agent
+
+`aft mcp` serves these commands as MCP tools (`src/mcp.mjs`), so an agent (Claude Code, Claude Desktop, VS Code,
+Cursor, anything that speaks the Model Context Protocol) calls them directly: structured arguments instead of shell
+quoting, one JSON result per call, failure screenshots as images, and on a team server nothing to install on each laptop.
+Each tool that does work runs `aft <command> … --json` as a child process (as the UI does), so a crash in a run never
+takes the server down and leases, run folders, redaction and exit classes are exactly the CLI's.
+
+| tool | does |
+|---|---|
+| `aft_help`, `aft_schema`, `aft_doctor` | this guide by section (or the CLI usage), a definition file's schema, the machine's checks |
+| `aft_list` | `tours`, `runs` (newest first), `platforms`, `sessions`, `stages`, `jobs`, `leases` |
+| `aft_read`, `aft_write` | a file on the server (images come back as images); write a tour, deck, story or notes (schema-checked) |
+| `aft_session`, `aft_snapshot`, `aft_locate`, `aft_try_step` | the iteration loop above |
+| `aft_validate`, `aft_run`, `aft_render`, `aft_generate`, `aft_batch`, `aft_stage` | the long commands, as jobs |
+| `aft_job` | wait for a job again, its log, or `cancel` |
+| `aft_report` | a run folder's status, verdict, failing step, first cause, criteria, findings and files |
+| `aft_cleanup`, `aft_reset`, `aft_login`, `aft_suggest_fix`, `aft_export`, `aft_import` | as the commands |
+
+**Long commands are jobs.** A call waits up to `wait` seconds (default 45, at most 600), sending progress notifications
+when the client asked for them, then returns `{ job, status: "running", runDir, log }`; `aft_job { job, wait }` picks it
+up. A job keeps running when the client disconnects; the server keeps the last 200 in memory (a restart forgets them,
+but their run folders stay: `aft_report`). Not offered: `login --manual`, `--headed --pause`, `converse` (the
+calling agent does the conversation itself, with the probes) and `ui`.
+
+**On one machine (stdio):**
+
+```
+claude mcp add aft -- node C:/path/to/AutoFeatureTour/src/cli.mjs mcp        # Claude Code
+{ "mcpServers": { "aft": { "command": "node", "args": ["C:/path/to/AutoFeatureTour/src/cli.mjs", "mcp"] } } }   # other clients
+```
+
+**For a team (Streamable HTTP, trusted network):** run it on one machine that reaches the apps' QA environments
+(a Windows VM for SAPI voices, or any OS with `--speech piper` / `silent`), from a checkout with its `platforms/`,
+`.env` and saved logins in place:
+
+```
+aft mcp token add alice                          # one token per person, shown once (tokens.json keeps only its SHA-256)
+aft mcp --http --host 0.0.0.0 --port 4778 [--public-url http://aft-vm:4778] [--tls-cert cert.pem --tls-key key.pem]
+claude mcp add --transport http aft http://aft-vm:4778/mcp --header "Authorization: Bearer <token>"   # each person
+aft mcp token list | revoke alice
+```
+
+`POST /mcp` takes JSON-RPC (MCP 2025-06-18, 2025-03-26 and 2024-11-05); a `tools/call` from a client that accepts
+`text/event-stream` is answered as a stream (progress, keep-alives every 15 s, then the result), so a long wait isn't cut
+by a proxy. Sessions (`Mcp-Session-Id`) live 24 h idle; after a restart a client gets 404 and initializes again.
+`GET /health` needs no token. Results name a run's files by path and, under `out/`, by a **signed link**
+(`/files/…?exp=&sig=`, valid `AFT_MCP_LINK_DAYS`, default 14; ranges, so videos play in a browser): share it with
+anyone on the network; delete `.mcp-server/link-secret` to revoke every link. On loopback with no tokens yet, the
+server makes one for the OS user and prints it. Keep it running with a scheduled task at startup (`Register-ScheduledTask`
+with `node src/cli.mjs mcp --http --host 0.0.0.0`, run as the account whose logins and voices it uses) or a service
+wrapper; `.mcp-server/server.json` says where it listens.
+
+What the HTTP server enforces (stdio: the person's own machine, none of it but production):
+
+- **Paths** stay inside the checkout and never reach `.env`, `auth/`, `.sessions/`, `.locks/`, `.mcp-server/`, `.git/`.
+- **Writes**: tours, notes and shared slides under `platforms/<p>/tours|notes|slides/`, decks in `out/scratch/`, stories
+  in `examples/stories/`. Without `--allow-code` no code files, no other platform files, and no tour, try-step or
+  import that carries `hooks`, `launch` or code steps: what runs commands on the server is written on the server.
+- **Production**: an environment named prod / production / live is refused by every tool that drives an app.
+- **Sessions** are named `<user>-<platform>-<env>-<role>`, so two people never share a page; probes use the session the
+  caller started last. Stages are per tour and environment (shared), and stage headless unless `headed`.
+- **Audit**: `.mcp-server/audit.jsonl`, one line per call (user, tool, arguments with secrets as `***`, outcome, job,
+  run folder); run.json has `"requestedBy"`. `--llm claude` uses the server's Claude sign-in.
+
 ## Story to video (for agents)
 
 1. Save the story as a file (id like `TODO-202`, title, description, `Acceptance criteria:` list); see
@@ -930,7 +1007,7 @@ runs on, and the tour picks that platform's environment and role:
 - **Rendering never depends on an LLM.** LLMs may write scripts; scripts are files a person can review.
 - `--llm claude` sends the discovery inventory, story text and the platform's notes to Claude; with `--converse` it also sends the live
   page's ARIA tree, text and errors from the probes (masked and redacted as reports are). Only use it where that's allowed.
-- Never commit `out/`, `auth/`, `.sessions/`, `.locks/` or `.env`.
+- Never commit `out/`, `auth/`, `.sessions/`, `.locks/`, `.mcp-server/` or `.env`.
 
 ## Troubleshooting
 
@@ -964,7 +1041,7 @@ snapshots, the console and network; find the last red action.
 
 ## Code map
 
-`src/cli.mjs` commands and run folders · `exchange.mjs` export/import between platforms · `schema-defs.mjs` the schemas' source, `schema.mjs` validation and messages · `steps.mjs` step runner, locators, suggestions, code steps · `declarative.mjs`
+`src/cli.mjs` commands and run folders · `home.mjs` code root vs data root (AFT_HOME) · `browser.mjs` the browser (AFT_BROWSER_CHANNEL) · `setup-tools.mjs` `aft setup` · `exchange.mjs` export/import between platforms · `schema-defs.mjs` the schemas' source, `schema.mjs` validation and messages · `steps.mjs` step runner, locators, suggestions, code steps · `declarative.mjs`
 tour.json → a run (platform composition, launch/attach, login, hooks, fixtures) · `platform.mjs` platforms, fragments,
 fixtures, init · `platform-cli.mjs` `aft platform` · `session.mjs` / `session-daemon.mjs` sessions, snapshot, locate,
 try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mjs` the app a command targets · `recorder.mjs` Tour (paced recording, cursor, trace, mask) · `discover.mjs` crawl ·
@@ -972,7 +1049,7 @@ try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mj
 `narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
 `doctor.mjs` checks · `leases.mjs` leases between aft processes (heartbeats, run slots) · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
 decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
-hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results. Tests: see "Tests" below.
+hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results · `mcp.mjs` the MCP server: tools, jobs, policy, stdio · `mcp-http.mjs` its HTTP transport, tokens, signed links, audit. Tests: see "Tests" below.
 
 ## Tests
 

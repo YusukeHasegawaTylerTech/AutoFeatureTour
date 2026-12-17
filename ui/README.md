@@ -5,8 +5,12 @@ every app with its scripts, a dashed **NEW SCRIPT** tile closing each app's row 
 (runs, platforms, raw files, jobs, doctor) is in the ☰ menu.
 
 ```
-aft ui                                      # or: npm run ui, or node ui/server.mjs [--port 4777] [--no-open] [--root <checkout>]
+aft ui                                      # or: npm run ui, or node ui/server.mjs [--port 4777] [--no-open] [--root <checkout>] [--home <data folder>]
 ```
+
+`--root` is the checkout whose CLI runs; `--home` (or `AFT_HOME`) the folder whose platforms/, out/, auth/ and .env are
+used (default: that checkout). The desktop app (`desktop/`) runs this server with `--pipe <name>`: a named pipe instead
+of a port, no ui.json, nothing opened, and it stops when the app does.
 
 It opens the browser with a one-time token in the URL (kept as a cookie). The server listens on 127.0.0.1 only.
 
@@ -15,9 +19,13 @@ already running for this checkout (`.sessions/ui.json`: pid, port, URL) or start
 then opens the UI in an Edge/Chrome app window. A server started that way (`--exit-with-ui`) stops on its own about 20 s
 (`AFT_UI_GRACE_SECONDS`) after the last UI page is closed, but never while a job (a run, a check) is still going.
 
-- **Start page help** (`ui/public/setup.js`): what this computer is missing, from `aft doctor`, in plain words (the
-  recording browser has an INSTALL IT button: `POST /api/setup/browser`; voice and AI helper are "good to know"), cached
-  per tab with ↻ CHECK AGAIN; test data that earlier runs left behind (not a live or kept stage's) with 🧹 CLEAN UP NOW
+- **Setup** (☰ › Setup, `#/setup`, `ui/public/setup.js`): every `aft doctor` check of this computer in plain words, what
+  it is for and how to fix it, split into "needed to make videos" and "good to know"; the recording browser and ffmpeg
+  have INSTALL IT (and INSTALL EVERYTHING) buttons, `POST /api/setup/browser|ffmpeg` (`aft setup <item>`), with their
+  progress; a failed install shows why and what to do (`data.hint`) and TRY AGAIN. The desktop app opens it by itself
+  when something blocking is missing.
+- **Start page help**: what's missing, briefly, from the same check (cached per tab), with 🔧 SET UP THIS COMPUTER to
+  the Setup page; test data that earlier runs left behind (not a live or kept stage's) with 🧹 CLEAN UP NOW
   (`aft cleanup <run>` each); with no apps yet, a three-step welcome instead of an empty page.
 - **NEW APP** asks how people sign in: a username and password (the sign-in page form), a company sign-in (SSO/MFA:
   OPEN THE SIGN-IN WINDOW runs `aft login --manual`, I'M SIGNED IN sends it Enter through `POST /api/jobs/<id>/enter`;
