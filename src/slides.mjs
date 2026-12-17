@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { freePort } from './util.mjs';
+import { launchChromium } from './browser.mjs';
 
 export const SLIDE_SIZE = { width: 1920, height: 1080 };
 /** Content blocks, drawn in the order the slide lists them. */
@@ -204,10 +205,9 @@ export function revealTimes(reveal, count, narration = '') {
 export async function renderSlides(scenes, { outDir, dir, style, log = () => {}, total } = {}) {
   const todo = scenes.filter(isSlide);
   if (!todo.length) return { files: {}, frames: {}, warnings: [] };
-  const { chromium } = await import('playwright');
   const slidesDir = path.join(outDir, 'slides');
   fs.mkdirSync(slidesDir, { recursive: true });
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchChromium({ headless: true });
   const files = {}, frames = {}, warnings = [];
   try {
     const page = await browser.newPage({ viewport: SLIDE_SIZE });

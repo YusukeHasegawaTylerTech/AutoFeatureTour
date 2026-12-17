@@ -5,6 +5,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { duration, writeSilentWav } from './render.mjs';
 import { run } from './util.mjs';
+import { homeRoot } from './home.mjs';
 
 // Speech providers:
 //   sapi    local Windows voices (default on Windows)
@@ -108,7 +109,7 @@ export async function resolveVoice(name, { provider = defaultProvider() } = {}) 
 
 // ---- Piper -----------------------------------------------------------------------------------------------------
 
-const toolRoot = path.resolve(here, '..');
+const toolRoot = homeRoot;   // models/piper is data: it lives beside platforms/ and out/
 const piperScript = path.join(here, 'tts-piper.py');
 
 /**

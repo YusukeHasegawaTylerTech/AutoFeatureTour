@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 // Playwright loads when a browser is launched, so commands that need none start faster.
-const chromiumNow = async () => (await import('playwright')).chromium;
+import { launchChromium } from './browser.mjs';
 import { Failure } from './failures.mjs';
 import { loginKey, withLease } from './leases.mjs';
 import { plainActor, runSteps } from './steps.mjs';
@@ -38,7 +38,7 @@ export async function saveLogin(opts) {
 
 async function signInAndSave({ baseUrl, steps, file, manual = false, viewport, timeouts, ready, ignoreHTTPSErrors, failureShot, signedIn, workarounds }) {
   if (!manual && !steps?.length) throw new Error('No login steps in the tour; add "login": { "steps": [...] } or use --manual');
-  const browser = await (await chromiumNow()).launch({ headless: !manual });
+  const browser = await launchChromium({ headless: !manual });
   try {
     const context = await browser.newContext({ viewport, ignoreHTTPSErrors });
     const page = await context.newPage();

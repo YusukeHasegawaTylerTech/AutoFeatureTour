@@ -40,6 +40,8 @@
 //   aft leases                                       what every aft process on this machine holds and waits for (data, app, login,
 //                                                    run slots), and the services aft started
 //   aft doctor   [--platform <name>]                  check this machine (+ platforms' requirements.mjs); exit 1 if missing
+//   aft setup    [browser|ffmpeg] [--force]           download what doctor says is missing: Playwright's Chromium, ffmpeg (Windows:
+//                                                    gyan.dev's essentials build, into <data>/tools/ffmpeg); no item: both
 //   aft session  start|status|stop [--platform <name>] [--target <env>] [--role <r>] [--session <name>] [--headed]
 //                                                    a warm, signed-in browser for the commands below (stop: only what it started)
 //   aft stage    <tour.json|run folder> [--target <env>] [--as <role>] [--until-scene N [--step J] | --until-step N | --setup-only]
@@ -135,8 +137,10 @@ import { review as reviewOf } from './review.mjs';
 import { suggestFix } from './fix.mjs';
 import { defaultProvider, estimateSeconds, installPiper, listVoices, PROVIDERS, resolveVoice, speak } from './tts.mjs';
 import { log, newRunDir, num, parseArgs, run, sleep, videoName } from './util.mjs';
+import { codeRoot, homeRoot } from './home.mjs';
+import { setup as setupTools, trustSystemCertificates, useInstalledTools } from './setup-tools.mjs';
 
-const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const toolRoot = homeRoot;   // the data: platforms/, out/, auth/, .sessions/ (AFT_HOME, else the checkout); code paths use codeRoot
 const ENGINE = new Set(['_', 'record', 'noRecord', 'out', 'clips', 'voice', 'rate', 'tail', 'noCaptions', 'captions', 'captionStyle', 'captionWords', 'highlight', 'charsPerLine', 'captionLines', 'listVoices', 'speech', 'name',
   'prompt', 'story', 'llm', 'model', 'maxScenes', 'maxPages', 'tour', 'include', 'exclude', 'manual', 'baseUrl', 'script', 'style',
   'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude', 'noWait', 'waitTimeout', 'parallel']);
@@ -329,9 +333,9 @@ async function generateExplainer(args) {
 class UsageError extends Error {}
 class UnreachableError extends Error {}
 
-/** KEY=value lines from ./.env into process.env, without overriding variables that are already set. */
+/** KEY=value lines from ./.env (else the data folder's .env) into process.env, without overriding variables that are already set. */
 function loadDotEnv(file = path.resolve('.env')) {
-  if (!fs.existsSync(file)) return;
+  if (!fs.existsSync(file)) { const home = path.join(homeRoot, '.env'); if (file !== home) loadDotEnv(home); return; }
   for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
     if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
@@ -1235,7 +1239,7 @@ async function startConversation(args, story) {
 const commands = {
   /** The local web UI: runs ui/server.mjs in the foreground with this command's flags, until it is stopped. */
   async ui() {
-    const server = path.join(toolRoot, 'ui', 'server.mjs');
+    const server = path.join(codeRoot, 'ui', 'server.mjs');
     if (!fs.existsSync(server)) throw new UsageError(`no UI in this install (${server})`);
     const raw = process.argv.slice(process.argv.indexOf('ui') + 1).filter(a => a !== '--json');
     const { spawn } = await import('node:child_process');
@@ -1251,6 +1255,11 @@ const commands = {
   async mcp(args) {
     const { main: mcpMain } = await import('./mcp.mjs');
     return mcpMain(args);
+  },
+
+  async setup(args) {
+    try { return await setupTools(args._.slice(1), { log, force: !!args.force }); }
+    catch (e) { throw e.usage ? new UsageError(e.message) : e; }
   },
 
   async doctor(args) {
@@ -1955,6 +1964,8 @@ const emit = doc => stdoutLog(JSON.stringify({ schema: 'aft-cli/1', ...doc }, nu
 
 async function main() {
   loadDotEnv();
+  useInstalledTools();   // an ffmpeg `aft setup` put in <data>/tools comes first on PATH
+  trustSystemCertificates();   // a company root certificate (TLS inspection) that Windows trusts: downloads, health checks, http hooks
   const args = parseArgs(process.argv.slice(2));
   if (args.json) { json = true; console.log = (...a) => console.error(...a); }
   // Leases (src/leases.mjs): --no-wait fails BUSY (exit 8) instead of waiting for another aft process; --wait-timeout
@@ -1966,7 +1977,7 @@ async function main() {
   }
   gitBashCheck(process.argv.slice(2));
   if (args.listVoices) { console.log((await listVoices()).join('\n')); return; }
-  if (args.version) { console.log(JSON.parse(fs.readFileSync(path.join(toolRoot, 'package.json'), 'utf8')).version); return; }
+  if (args.version) { console.log(JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8')).version); return; }
   const cmd = args._[0];
   if (args.help || cmd === 'help' || !cmd) { console.log(helpText()); return; }
   if (!cmd) throw new UsageError('Usage: aft generate|validate|run|all|render|discover|plan|auto|login ... (see src/cli.mjs or the README)');

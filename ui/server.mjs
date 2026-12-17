@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // AutoFeatureTour UI: a local web app over the files and the CLI.
-//   node ui/server.mjs [--port 4777] [--no-open] [--root <checkout>] [--exit-with-ui]
+//   node ui/server.mjs [--port 4777] [--no-open] [--root <checkout>] [--home <data folder>] [--exit-with-ui] [--pipe <name>]
 // --exit-with-ui (start.cmd / start.mjs): stop when the last UI page has been closed for a while and no job is running.
 // While it runs, <root>/.sessions/ui.json says where (pid, port, url with the token; git-ignored), so start.mjs can reuse it.
-// --root (or AFT_ROOT) picks the checkout whose platforms/, out/ and CLI are used (default: this one).
+// --root (or AFT_ROOT) picks the checkout whose CLI is used (default: this one); --home (or AFT_HOME) the folder whose
+// platforms/, out/, auth/ and .env are used (default: that checkout). The desktop app (desktop/) sets --home.
+// --pipe (the desktop app): listen on a named pipe instead of a port, write no ui.json, open nothing, and stop when the
+// parent process goes away (it sends "shutdown" over IPC to stop the running jobs first).
 // It never imports engine internals: it reads platforms/ and out/, writes definition files, and runs `aft … --json`
 // as child processes. Bound to 127.0.0.1; every call needs the token printed in the URL (kept in a cookie).
 import http from 'node:http';
@@ -17,9 +20,12 @@ const uiDir = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(uiDir, 'public');
 const argv = process.argv.slice(2);
 const opt = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
-const root = path.resolve(opt('--root') ?? process.env.AFT_ROOT ?? path.resolve(uiDir, '..'));
+const checkout = path.resolve(opt('--root') ?? process.env.AFT_ROOT ?? path.resolve(uiDir, '..'));   // the code
+const root = path.resolve(opt('--home') ?? process.env.AFT_HOME ?? checkout);                         // the data
+process.env.AFT_HOME = root;   // the engine modules this server imports (tts, reuse) and every command it runs
 const port = Number(opt('--port') ?? 4777);
-const cli = path.join(root, 'src', 'cli.mjs');
+const pipe = opt('--pipe');
+const cli = path.join(checkout, 'src', 'cli.mjs');
 const outDir = path.join(root, 'out');
 const platformsDir = path.join(root, 'platforms');
 // AFT_UI_TOKEN fixes the token (for scripted use, e.g. recording a tour of the UI); default: random per start.
@@ -269,7 +275,7 @@ function startJob(args, { command = [cli, ...args, '--json'] } = {}) {
   const id = crypto.randomBytes(6).toString('hex');
   const job = { id, args, lines: [], done: false, result: null, listeners: new Set(), startedAt: new Date().toISOString() };
   jobs.set(id, job);
-  const child = spawn(process.execPath, command, { windowsHide: true, cwd: root, env: { ...process.env, MSYS_NO_PATHCONV: '1', FORCE_COLOR: '0' } });
+  const child = spawn(process.execPath, command, { windowsHide: true, cwd: root, env: { ...process.env, AFT_HOME: root, MSYS_NO_PATHCONV: '1', FORCE_COLOR: '0' } });
   job.child = child;
   const emit = (ev, data) => { for (const l of job.listeners) l(ev, data); };
   let stdout = '', partial = '';
@@ -336,7 +342,7 @@ function serveFile(req, res, file) {
 // ---- routes ----
 async function api(req, res, url) {
   const p = url.pathname, m = req.method, q = k => url.searchParams.get(k) ?? '';
-  if (m === 'GET' && p === '/api/info') return send(res, 200, { root });
+  if (m === 'GET' && p === '/api/info') return send(res, 200, { root, checkout, desktop: !!pipe });
   // The installed narrators, for the voice pickers (aft voices): the default provider's, and Piper's (--speech piper).
   if (m === 'GET' && p === '/api/voices') {
     const { listVoices, piperVoices } = await import('../src/tts.mjs');
@@ -431,7 +437,7 @@ async function api(req, res, url) {
   if (m === 'GET' && p === '/api/schema') {   // a definition file's JSON Schema, for the forms (the same files the CLI checks)
     const type = q('type');
     if (!/^[a-z]+$/.test(type)) return send(res, 400, { error: 'type: tour, platform, environments, login, fragment, fixture, mocks' });
-    const s = readJson(path.join(root, 'schemas', `${type}.schema.json`)), common = readJson(path.join(root, 'schemas', 'common.schema.json'));
+    const s = readJson(path.join(checkout, 'schemas', `${type}.schema.json`)), common = readJson(path.join(checkout, 'schemas', 'common.schema.json'));
     return s ? send(res, 200, { schema: s, common }) : send(res, 404, { error: `no schema "${type}"` });
   }
   if (m === 'PUT' && p === '/api/secret') {
@@ -497,11 +503,8 @@ async function api(req, res, url) {
     const runs = pendingCleanup(null).runs.filter(r => !r.stage);
     return send(res, 200, { runs, items: runs.reduce((n, r) => n + r.items.length, 0) });
   }
-  if (m === 'POST' && p === '/api/setup/browser') {   // npx playwright install chromium, as a job (the only non-aft job)
-    const pw = path.join(root, 'node_modules', 'playwright', 'cli.js');
-    if (!fs.existsSync(pw)) return send(res, 400, { error: 'Playwright is not installed here: run install.cmd' });
-    return send(res, 200, jobView(startJob(['install-browser'], { command: [pw, 'install', 'chromium'] })));
-  }
+  const sm = /^\/api\/setup\/(browser|ffmpeg)$/.exec(p);   // the start page's INSTALL IT buttons: aft setup <item>, as a job
+  if (m === 'POST' && sm) return send(res, 200, jobView(startJob(['setup', sm[1]])));
   if (m === 'GET' && p === '/api/jobs') return send(res, 200, [...jobs.values()].map(jobView).reverse());
   if (m === 'POST' && p === '/api/jobs') {
     const { args } = await body(req);
@@ -566,11 +569,19 @@ if (argv.includes('--exit-with-ui')) {
   lastPageGone = Date.now() + 40000;
 }
 
-server.listen(port, '127.0.0.1', () => {
+const shutdown = () => { for (const j of jobs.values()) j.child?.kill('SIGINT'); process.exit(0); };
+if (pipe) {
+  // The desktop app: its window is the only client, through the pipe; nothing for start.mjs to reuse.
+  const where = process.platform === 'win32' ? `\\\\.\\pipe\\${pipe}` : path.join(root, '.sessions', `${pipe}.sock`);
+  if (process.platform !== 'win32') fs.rmSync(where, { force: true });
+  process.on('message', m => { if (m === 'shutdown') shutdown(); });
+  process.on('disconnect', shutdown);
+  server.listen(where, () => { console.log(`AutoFeatureTour UI: pipe ${where}\n  data: ${root}\n  CLI: ${cli}`); process.send?.({ ready: where }); });
+} else server.listen(port, '127.0.0.1', () => {
   const link = `http://127.0.0.1:${server.address().port}/?token=${token}`;
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   fs.writeFileSync(stateFile, JSON.stringify({ pid: process.pid, port: server.address().port, url: link, root, exitWithUi: argv.includes('--exit-with-ui'), startedAt: new Date().toISOString() }, null, 2));
-  console.log(`AutoFeatureTour UI: ${link}\n  data and CLI: ${root}`);
+  console.log(`AutoFeatureTour UI: ${link}\n  data: ${root}\n  CLI: ${cli}`);
   if (!argv.includes('--no-open') && process.platform === 'win32') spawn('cmd', ['/c', 'start', '', link], { windowsHide: true, detached: true, stdio: 'ignore' }).unref();
 });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { for (const j of jobs.values()) j.child?.kill('SIGINT'); process.exit(0); });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, shutdown);

@@ -1,0 +1,93 @@
+{
+  "name": "autofeaturetour-desktop",
+  "productName": "AutoFeatureTour",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AutoFeatureTour as a Windows app: the aft UI in its own window, with the engine, Chromium and ffmpeg inside.",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "node scripts/make-icon.mjs && electron .",
+    "prepare-bundle": "node scripts/make-icon.mjs && node scripts/prepare.mjs",
+    "dist": "npm run prepare-bundle && electron-builder --win",
+    "dist:dir": "npm run prepare-bundle && electron-builder --win --dir"
+  },
+  "devDependencies": {
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.autofeaturetour.desktop",
+    "productName": "AutoFeatureTour",
+    "artifactName": "AutoFeatureTour-Setup-${version}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.mjs",
+      "package.json",
+      "build/icon.png",
+      "build/bundle.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../src",
+        "to": "engine/src"
+      },
+      {
+        "from": "../ui",
+        "to": "engine/ui",
+        "filter": [
+          "**/*",
+          "!TODO.md"
+        ]
+      },
+      {
+        "from": "../schemas",
+        "to": "engine/schemas"
+      },
+      {
+        "from": "../package.json",
+        "to": "engine/package.json"
+      },
+      {
+        "from": "../node_modules",
+        "to": "engine/node_modules",
+        "filter": [
+          "**/*",
+          "!pdfjs-dist/**",
+          "!@napi-rs/**",
+          "!.package-lock.json"
+        ]
+      },
+      {
+        "from": "build/ms-playwright",
+        "to": "ms-playwright"
+      },
+      {
+        "from": "build/ffmpeg",
+        "to": "ffmpeg"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AutoFeatureTour"
+    },
+    "electronLanguages": [
+      "en-US"
+    ]
+  },
+  "allowScripts": {
+    "electron@45.8.1": true
+  }
+}

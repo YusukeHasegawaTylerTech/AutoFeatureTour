@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 // Playwright loads when a browser is launched, so commands that need none start faster.
-const chromiumNow = async () => (await import('playwright')).chromium;
+import { launchChromium } from './browser.mjs';
 import { appError, plainActor, runSteps, settle } from './steps.mjs';
 import { Workarounds } from './workarounds.mjs';
 import { log } from './util.mjs';
@@ -43,7 +43,7 @@ function inventory() {
 
 export async function discover({ url, outDir, maxPages = 12, viewport = { width: 1440, height: 810 }, loginSteps, storageState, include, exclude, ready, ignoreHTTPSErrors, paths = [], errors, workarounds, timeouts }) {
   const start = new URL(url);
-  const browser = await (await chromiumNow()).launch();
+  const browser = await launchChromium();
   const pages = [];
   try {
     const context = await browser.newContext({ viewport, ignoreHTTPSErrors, ...(storageState ? { storageState } : {}) });
