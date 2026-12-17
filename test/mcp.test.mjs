@@ -124,6 +124,35 @@ describe('protocol', () => {
     assert.equal(jsonOf(qa).data.user, 'ann', 'the child knows who asked (run.json requestedBy)');
   });
 
+  test('aft_make: listed with its schema; production refused; story text goes as --text, a key as is', async () => {
+    const { result } = await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    const make = result.tools.find(t => t.name === 'aft_make');
+    assert.ok(make, 'aft_make is listed');
+    assert.deepEqual(make.inputSchema.required, ['story']);
+    for (const k of ['story', 'app', 'platform', 'target', 'role', 'publish', 'rounds', 'look', 'audience', 'size', 'wait']) assert.ok(make.inputSchema.properties[k], k);
+    assert.ok(result.tools.find(t => t.name === 'aft_heal'));
+    // shop's default environment is "production": refused, before anything runs.
+    assert.match(textOf(await call('aft_make', { story: 'SHOP-1' , platform: 'shop' })), /production/);
+    assert.match(textOf(await call('aft_make', { story: 'SHOP-1', target: 'prod' })), /production/);
+    assert.match(textOf(await call('aft_make', { story: '  ' })), /give story/);
+    const text = 'SHOP-2 "Pay"\nAcceptance criteria:\n- it pays';
+    const byText = await call('aft_make', { story: text, platform: 'shop', target: 'qa', look: 'demo', wait: 30 });
+    assert.equal(byText.result.isError, false, textOf(byText));
+    assert.deepEqual(jsonOf(byText).data.argv, ['make', '--text', text, '--platform', 'shop', '--target', 'qa', '--look', 'demo', '--headless']);
+    const byKey = await call('aft_make', { story: 'https://jira.example.test/browse/SHOP-3', target: 'qa', publish: true, wait: 30 });
+    assert.deepEqual(jsonOf(byKey).data.argv, ['make', 'https://jira.example.test/browse/SHOP-3', '--target', 'qa', '--publish', '--headless']);
+    assert.deepEqual(jsonOf(await call('aft_make', { story: 'SHOP-4', target: 'qa', wait: 30 })).data.argv.slice(0, 2), ['make', 'SHOP-4']);
+  });
+
+  test('tour listings skip <tour>.locators.json', async () => {
+    const tours = path.join(dir, 'platforms', 'shop', 'tours');
+    fs.writeFileSync(path.join(tours, 't.locators.json'), JSON.stringify({ schema: 'aft-locators/1', targets: {} }));
+    fs.writeFileSync(path.join(tours, 'odd.tour.locators.json'), JSON.stringify({ schema: 'aft-locators/1', targets: {} }));
+    const listed = jsonOf(await call('aft_list', { kind: 'tours' })).tours.map(t => t.path);
+    assert.ok(listed.includes('platforms/shop/tours/t.tour.json'));
+    assert.ok(!listed.some(p => /locators/.test(p)), listed.join(', '));
+  });
+
   test('http sessions are named after the user, and probes use the one they started', async () => {
     const s = await call('aft_session', { action: 'start', platform: 'shop', target: 'qa', wait: 30 });
     assert.deepEqual(jsonOf(s).data.argv, ['session', 'start', '--session', 'ann-shop-qa-anon', '--platform', 'shop', '--target', 'qa']);
