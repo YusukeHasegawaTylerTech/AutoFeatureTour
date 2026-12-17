@@ -75,3 +75,33 @@ test('a generated tour.json names its schema', async () => {
   assert.deepEqual(check('tour', doc), []);
   assert.equal(tour.$schema, doc.$schema);
 });
+
+test('audiences, voice roles and narration variants: tours and platforms', () => {
+  const tour = {
+    audiences: {
+      sales: { voice: 'Jenny', rate: 1, tone: 'benefits and outcomes', look: 'polished', captions: { preset: 'bold', highlight: 'word' }, maxSeconds: 90,
+        intro: true, outro: 'Book a demo', bookends: ['title', 'problem', 'closing'], skipStyles: ['verification'], sample: 'Here it is.', voices: { customer: 'Guy' } },
+      partners: { label: 'Partners', description: 'Resellers', tone: 'friendly', showChecks: true },
+    },
+    voices: { narrator: 'Zira', customer: 'David' },
+    scenes: [
+      { title: 'One', narration: 'n', voice: '@narrator', narrations: { sales: 'Reviewed.', partners: { text: 'Draft.', generated: true, basedOn: 'abcd1234' } }, steps: [] },
+      { title: 'Two', narration: 'n', style: 'verification', audiences: ['engineering'], skipFor: ['sales'], steps: [] },
+    ],
+  };
+  assert.deepEqual(check('tour', tour), []);
+  assert.deepEqual(check('platform', { audiences: { sales: { voice: 'Jenny' }, field: { label: 'Field team', tone: 'practical' } }, voices: { narrator: 'Zira' } }), []);
+  // "default" is reserved (no audience); an audience takes only its own keys; a variant object needs its text.
+  assert.ok(check('tour', { ...tour, audiences: { default: { tone: 'x' } } }).length);
+  assert.ok(check('tour', { ...tour, audiences: { sales: { tone: 'x', colour: 'red' } } }).some(p => /colour/.test(p)));
+  assert.ok(check('tour', { ...tour, audiences: { Sales: { tone: 'x' } } }).length);
+  assert.ok(check('platform', { audiences: { sales: { look: 'flashy' } } }).length);
+  assert.ok(check('tour', { scenes: [{ title: 'A', narration: 'n', narrations: { sales: { generated: true } } }] }).length);
+  assert.ok(check('tour', { ...tour, audiences: { sales: { maxSeconds: 0 } } }).length);
+});
+
+test('video.captions and an audience\'s captions are the same definition', () => {
+  const t = SCHEMAS.tour.properties;
+  const audience = t.audiences.additionalProperties;
+  assert.deepEqual(Object.keys(audience.properties.captions.properties), Object.keys(t.video.properties.captions.properties));
+});
