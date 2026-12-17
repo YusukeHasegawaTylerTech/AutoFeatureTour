@@ -1,0 +1,23 @@
+{
+  "comment": "Synthetic: no acceptance-criteria field; the criteria are the description's list.",
+  "id": "10102",
+  "key": "DEMO-102",
+  "names": { "summary": "Summary", "description": "Description", "customfield_10050": "Acceptance Criteria" },
+  "fields": {
+    "summary": "Filter by \"Active\"",
+    "project": { "key": "DEMO" },
+    "customfield_10050": null,
+    "description": {
+      "type": "doc", "version": 1,
+      "content": [
+        { "type": "paragraph", "content": [ { "type": "text", "text": "Show only the tasks still to do." } ] },
+        { "type": "heading", "attrs": { "level": 3 }, "content": [ { "type": "text", "text": "Acceptance criteria" } ] },
+        { "type": "orderedList", "content": [
+          { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "The Active filter hides completed tasks." } ] } ] },
+          { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "The All filter shows every task again." } ] } ] }
+        ] }
+      ]
+    },
+    "attachment": []
+  }
+}

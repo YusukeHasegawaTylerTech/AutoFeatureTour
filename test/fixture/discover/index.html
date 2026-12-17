@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Discover fixture</title>
+<style>[hidden]{display:none!important} [role=menu]{border:1px solid #999;padding:4px;display:inline-block}</style></head>
+<body>
+<nav><a href="/">Home</a> <a href="/settings.html">Settings</a></nav>
+<main>
+  <h1>Projects</h1>
+  <div role="tablist" aria-label="Views">
+    <button role="tab" id="tab-overview" aria-selected="true" aria-controls="p-overview">Overview</button>
+    <button role="tab" id="tab-activity" aria-selected="false" aria-controls="p-activity">Activity</button>
+    <button role="tab" id="tab-remove" aria-selected="false" aria-controls="p-remove">Remove old</button>
+  </div>
+  <section role="tabpanel" id="p-overview" aria-labelledby="tab-overview"><p>Three projects.</p></section>
+  <section role="tabpanel" id="p-activity" aria-labelledby="tab-activity" hidden>
+    <button data-testid="refresh-activity">Refresh feed</button>
+    <label>Since <input type="date" id="since"></label>
+  </section>
+  <section role="tabpanel" id="p-remove" aria-labelledby="tab-remove" hidden><p>Removed.</p></section>
+
+  <button id="more" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">More actions</button>
+  <div role="menu" id="menu" hidden>
+    <div role="menuitem" tabindex="-1" id="mi-rename">Rename</div>
+    <div role="menuitem" tabindex="-1" id="mi-delete">Delete</div>
+  </div>
+  <button aria-haspopup="menu" id="danger">Delete everything</button>
+
+  <button data-testid="new-project" id="new-project">New project</button>
+  <input data-testid="search-box" aria-label="Search projects" id="search">
+  <div id=":r1:" data-testid="gen-1">generated id</div>
+  <span id="mat-input-12">also generated</span>
+</main>
+<script>
+  const hit = what => fetch('/hit?what=' + encodeURIComponent(what));
+  for (const t of document.querySelectorAll('[role=tab]')) t.addEventListener('click', () => {
+    if (t.id === 'tab-remove') hit('tab-remove');
+    for (const o of document.querySelectorAll('[role=tab]')) {
+      o.setAttribute('aria-selected', String(o === t));
+      document.getElementById(o.getAttribute('aria-controls')).hidden = o !== t;
+    }
+  });
+  const more = document.getElementById('more'), menu = document.getElementById('menu');
+  more.addEventListener('click', () => { menu.hidden = !menu.hidden; more.setAttribute('aria-expanded', String(!menu.hidden)); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { menu.hidden = true; more.setAttribute('aria-expanded', 'false'); } });
+  document.getElementById('mi-delete').addEventListener('click', () => hit('menu-delete'));
+  document.getElementById('mi-rename').addEventListener('click', () => hit('menu-rename'));
+  document.getElementById('danger').addEventListener('click', () => hit('danger'));
+</script>
+</body>
+</html>

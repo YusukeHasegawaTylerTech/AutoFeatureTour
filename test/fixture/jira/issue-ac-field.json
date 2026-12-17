@@ -1,0 +1,53 @@
+{
+  "comment": "Synthetic, recorded in the shape of GET /rest/api/3/issue/DEMO-101?expand=names,renderedFields (Jira Cloud REST v3).",
+  "id": "10101",
+  "key": "DEMO-101",
+  "self": "https://example.atlassian.net/rest/api/3/issue/10101",
+  "names": {
+    "summary": "Summary",
+    "description": "Description",
+    "project": "Project",
+    "attachment": "Attachment",
+    "issuelinks": "Linked Issues",
+    "customfield_10050": "Acceptance Criteria",
+    "customfield_10016": "Story point estimate"
+  },
+  "renderedFields": { "description": "<p>rendered</p>" },
+  "fields": {
+    "summary": "Clear completed tasks",
+    "project": { "key": "DEMO", "name": "Demo project" },
+    "customfield_10016": 3,
+    "description": {
+      "type": "doc", "version": 1,
+      "content": [
+        { "type": "paragraph", "content": [
+          { "type": "text", "text": "Users want to tidy the list. Asked by " },
+          { "type": "mention", "attrs": { "id": "abc", "text": "@Pat Example" } },
+          { "type": "text", "text": "." } ] },
+        { "type": "paragraph", "content": [
+          { "type": "text", "text": "Implemented in " },
+          { "type": "text", "text": "the PR", "marks": [ { "type": "link", "attrs": { "href": "https://github.com/example/todo/pull/42" } } ] } ] },
+        { "type": "codeBlock", "attrs": { "language": "js" }, "content": [ { "type": "text", "text": "clearCompleted();" } ] },
+        { "type": "mediaSingle", "content": [ { "type": "media", "attrs": { "id": "m1", "type": "file" } } ] }
+      ]
+    },
+    "customfield_10050": {
+      "type": "doc", "version": 1,
+      "content": [
+        { "type": "bulletList", "content": [
+          { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "With some tasks completed, the footer shows a \"Clear completed\" action." } ] } ] },
+          { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "Clear completed removes only the completed tasks." } ] } ] },
+          { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "The items-left counter is unchanged by clearing." } ] } ] }
+        ] }
+      ]
+    },
+    "attachment": [
+      { "id": "20001", "filename": "footer before.png", "mimeType": "image/png", "size": 68, "content": "https://example.atlassian.net/rest/api/3/attachment/content/20001" },
+      { "id": "20002", "filename": "../spec.pdf", "mimeType": "application/pdf", "size": 1000, "content": "https://example.atlassian.net/rest/api/3/attachment/content/20002" },
+      { "id": "20003", "filename": "huge.jpg", "mimeType": "image/jpeg", "size": 20971520, "content": "https://example.atlassian.net/rest/api/3/attachment/content/20003" }
+    ],
+    "issuelinks": [
+      { "type": { "name": "Relates" }, "outwardIssue": { "key": "DEMO-90", "fields": { "summary": "Footer filters" } } }
+    ]
+  }
+}
