@@ -86,6 +86,44 @@
         "text": {
           "type": "string",
           "description": "The story as pasted."
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The ticket's project key (Jira \"RMS\"): matched to a platform's \"projects\"."
+        },
+        "source": {
+          "type": "object",
+          "description": "Where the story came from (aft make).",
+          "properties": {
+            "kind": {
+              "enum": [
+                "jira",
+                "file",
+                "stdin",
+                "text"
+              ],
+              "description": "jira: fetched by key; file, stdin or text: given as text."
+            },
+            "key": {
+              "type": "string",
+              "description": "The ticket key (RMS-6795)."
+            },
+            "url": {
+              "type": "string",
+              "description": "The ticket's URL."
+            },
+            "file": {
+              "type": "string",
+              "description": "The story file."
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
         }
       },
       "additionalProperties": false
@@ -1764,6 +1802,71 @@
             ]
           },
           "description": "One per finding."
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "A question the autopilot answered by rule instead of a person (aft make): what it assumed, so a person can check it.",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "a1, a2, …"
+              },
+              "kind": {
+                "enum": [
+                  "choose-target",
+                  "criterion-ambiguous",
+                  "missing-data",
+                  "role",
+                  "blocked",
+                  "confirm-destructive",
+                  "record-this",
+                  "free-text"
+                ],
+                "description": "The type of question it answered."
+              },
+              "text": {
+                "type": "string",
+                "description": "The question."
+              },
+              "answer": {
+                "type": "string",
+                "description": "The answer it took."
+              },
+              "rule": {
+                "type": "string",
+                "description": "The rule that gave the answer."
+              },
+              "criterion": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "description": "The acceptance criterion it is about (1-based)."
+              },
+              "scene": {
+                "type": "integer",
+                "description": "The scene it is about (1-based)."
+              },
+              "by": {
+                "const": "autopilot"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "text",
+              "answer",
+              "rule"
+            ]
+          },
+          "description": "What the autopilot assumed while writing the tour (aft make); criterion-ambiguous ones stay open findings until a person decides."
         }
       },
       "additionalProperties": false
