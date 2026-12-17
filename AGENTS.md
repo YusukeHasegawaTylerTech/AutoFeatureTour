@@ -64,6 +64,7 @@ aft run      my.tour.json --speech silent                        # headless/CI: 
 aft run      my.tour.json --voice zira --rate 1                  # another narrator for this run; aft voices lists them
 aft run      my.tour.json --captions burn --highlight            # captions drawn into the video, the spoken word highlighted (see Captions)
 aft run      my.tour.json --timeline                            # a thin bar of machine time vs video time along the top (see Timeline)
+aft run      my.tour.json --bookends                            # title + criteria slides before, results + closing after, from the story (see Standard slides)
 aft all      --story story.md --platform todomvc --llm claude                # story → script → dry run → video
 aft batch    platforms/todomvc/tours/ --reset --speech silent                # several tours in order, one reset first
 aft ui                                                                       # the local web UI (ui/README.md); Ctrl+C stops it
@@ -79,7 +80,7 @@ Run folder contents: `tour_<name>-<run id>.mp4` (the video, named after the run 
 `clips/` (per scene), `scene-NN.wav` (narration), `timings.json` (scene windows in the recording), `timeline.json` (machine time against video time; see Timeline), `screens/`
 (a still per scene, discovery pages), `trace.zip` (Playwright trace), `tour.json` / `script.md` (generated
 scripts), `validation.md`, `notes.md` (the platform's notes as they were when the run started, if it has any), `discovery.json`, `run.json` (command, args, status; a dry run with blocking steps is `failed`), `ledger.json` (what was set up and
-undone), `artifacts.json` + `artifacts/` (what the run pinned), `slides/` (each slide scene's still), `source/` (the
+undone), `artifacts.json` + `artifacts/` (what the run pinned), `slides/` (each slide scene's still; `slides/<id>.json` the expanded template slide), `captures/` + `captures.json` (screenshots for slide images, shot off camera during the run), `source/` (the
 tour as it ran, with its slide images, upload files and `pages` folder, so `aft run <run>/source/<tour>.json` renders
 it again wherever the original was). On failure: `screens/failure.png`,
 `trace-failed.zip`, `recording-failed.webm`. `out/<name>/latest.json` points at the newest successful run.
@@ -841,7 +842,8 @@ own notes don't have yet.
 
 Not every video is a tour of an app: findings, a spike write-up, a design review, release notes. A scene with
 **`"slide"`** instead of steps is a still drawn by a headless browser (no app, login or network) and narrated like any
-scene. Slides are designed by hand in the tour file (the schema describes every field):
+scene. Slides are designed by hand in the tour file (the schema describes every field), or come from a template (see
+"Standard slides: templates" below):
 
 - `kicker` (a small label above), `heading` (default: the scene title), `subtitle`;
 - content blocks, **drawn in the order they are written**: `body` (paragraphs), `bullets`, `code`, `table`
@@ -854,7 +856,7 @@ scene. Slides are designed by hand in the tour file (the schema describes every 
   boxes and callouts, as `{ "text", "tone" }` or a leading (or trailing) ✓ △ ✗ ℹ;
 - `reveal`: the slide builds in, each bullet, row, card (then each bullet in it), stat or box in turn: `true` (one per
   narration sentence) or fractions of the narration (`[0, 0.3, 0.6]`); `"dim": true` fades the earlier ones;
-- `theme`, `accent` per slide; `"slides": { "theme", "accent", "footer" }` on the tour, or in platform.json for a
+- `theme`, `accent` per slide; `"slides": { "theme", "accent", "footer", "logo", "font" }` on the tour, or in platform.json for a
   team's look (the tour's win). Text accepts `**bold**`, `*italic*` and `` `code` ``;
 - **shared slides**: `"slide": { "use": "closing" }` takes `platforms/<p>/slides/closing.json`, else
   `slides/closing.json` beside the tour, or a `.json` path (`{ "title", "narration", "slide" }` or a slide alone); the
@@ -938,6 +940,101 @@ on an app. Use it for content slides can't hold (a mock-up, a diagram with a cur
 run's `source/` copy is the only way back. Outside the checkout, `aft schema tour --write <folder>` writes
 `<folder>/.aft-schemas/` and prints the `"$schema"` to use. `aft export` embeds slide images; a tour with `pages` is
 stand-alone and can't be imported into a platform (share its run's `source/` folder).
+
+### Standard slides: templates
+
+`"slide": { "template": "<name>", … }` gives a slide the same look on every tour with no hand design: the template
+supplies the layout, reveal and tone rules and default text, filled in from the story, the platform and the run, so a
+template scene needs only the fields it uses (no `title` or `narration`: the template's title and narration are the
+defaults). `aft slides templates [--json]` lists them with their fields (`data.templates`). The common keys (`kicker`,
+`heading`, `subtitle`, `body`, `bullets`, `callout`, `note`, `reveal`, `dim`, `theme`, `accent`) work on any template.
+
+| template | shows | filled from |
+|---|---|---|
+| `title` | ticket id, title, app, date, audience | `story`, platform, run |
+| `problem` | the problem, who it affects, the goal | `body` (default: the story description), `who`, `goal` |
+| `criteria` | the acceptance criteria, numbered; with ✓ met / ✗ not met / △ known issue per criterion after the run | `story.acceptanceCriteria` + the run's criteria; `marks`: `"auto"` (default: ticks when the scene comes after the last browser scene), `true`, `false` |
+| `screenshot` | one image, large, with annotations and an optional zoom | `image`: a file, a capture or a still |
+| `before-after` | two images side by side, with labels | `images[0]`, `images[1]` |
+| `gallery` | 2 to 4 images in a grid, with captions | `images` |
+| `how-to` | numbered steps, each with a thumbnail | the tour's scenes (titles and stills); `scenes`: numbers as written in the file or titles (default: every filmed browser scene) |
+| `section` | a divider between parts | `heading` |
+| `results` | the verdict, the criteria table, stats (scenes, checks, time) | report.json, after the run |
+| `closing` | the takeaway, a call to action, a contact | `callout`, `cta`, `contact`, the audience's `outro` |
+
+**Bindings.** Every slide text, the narration and a template's default text can use `{story.id}`, `{story.title}`,
+`{story.description}`, `{criteria}`, `{criteria.count}`, `{criteria.countWords}` ("three"), `{result.verdict}` (the
+review's label, else the result), `{result.status}`, `{result.criteria}`, `{result.met}`, `{result.total}`,
+`{result.scenes}`, `{result.checks}`, `{result.time}` (m:ss), `{run.date}` (YYYY-MM-DD), `{run.id}`, `{platform}`,
+`{tour.name}` and `{audience}`. Only these are bound: any other `{…}` (`{data.x}`, `{vars.x}`) is left for the steps,
+and `{{` is a literal `{`. A `bullets` item that is exactly `"{criteria}"` or `"{result.criteria}"` becomes one item
+per acceptance criterion, the result ones with ✓ (met), ✗ (NOT MET), △ (known issue) or ℹ (anything else). A value
+that isn't there stops the run with the scene, the field and the key: `scene-03 slide.heading: {story.id} has no value
+(the tour has no story.id)` (`{audience}` may be empty). The UI's slide preview shows it as `‹story.id›` instead.
+
+**Images.** `image` is a file (relative to the tour) or an object; `images` holds several (1 to 6; `gallery` is for 2
+to 4, and validate warns about an overfull gallery or a before-after without two). An image object has exactly one of
+`file`, `capture` or `still`, plus `label` (over it: "Before"), `caption` (under it), `fit` (`contain`, the default:
+all of it, letterboxed; `cover`: fills its frame), `crop` (show only this part) and `zoom` (an inset magnified view
+of a part; `true`: of the highlight, else the first annotation box). Boxes are `{ "x", "y", "w", "h" }`, fractions
+(0 to 1) of the source image before any crop.
+
+**Annotations:** `"annotations": [{ "box" | "target", "label", "style", "tone", "n" }]` (at most 12 an image, each
+with exactly one of `box` or `target`). `style`: `box` (default, an outline), `arrow`, `marker` (a numbered dot; `n`,
+default its position) or `blur` (hides what is there, for PII). `target` is a locator, for capture images only: the
+element's box is measured when the capture is taken (not found: a SCRIPT failure, collected by a dry run), so nothing
+is placed by hand. Annotations build in with the slide's `reveal`, one by one.
+
+```json
+{ "slide": { "template": "screenshot", "image": { "capture": { "url": "/orders/1", "highlight": { "role": "button", "name": "Approve" }, "label": "New", "crop": "viewport" },
+  "zoom": true, "annotations": [{ "target": { "label": "Customer" }, "style": "blur" }] } } }
+{ "slide": { "template": "before-after", "images": [{ "file": "images/old.png", "label": "Before" }, { "still": 3, "label": "After" }] } }
+```
+
+**Captures:** `{ "capture": { "url", "highlight", "label", "style", "crop", "pad", "waitFor" } }` is a screenshot of
+the app shot **off camera during the run**, after the scene before it: `url` (a path under the baseUrl) opens in a
+new page of the run's browser, else it is the main page as the previous scene left it. The `highlight` element's box
+becomes the image's first annotation (`label`, `style`); `"crop": "element"` keeps only that element and `pad` pixels
+around it (default 24; the default `viewport` keeps the visible page); `waitFor` waits for an element first. The
+platform's `mask` is applied, as it is to the video. Captures are written to `<run>/captures/<id>.png` (`<id>`:
+`scene-NN-<k>`, the k-th image of the scene) and listed in `<run>/captures.json` (schema `aft-captures/1`: each
+capture's id, scene, index, hash, url, file, size, crop, highlight box and target boxes). `--reuse` takes a reused
+scene's captures from the earlier run while they are unchanged. `{ "still": 3 }` (or a scene title) uses the run's
+own still of that scene (`screens/`), counted as written in the file, bookends not counted.
+
+**Slides drawn after the run.** `results`, `how-to`, a `criteria` slide with ticks (`marks: true`, or `"auto"` after
+the last browser scene), any slide with a capture or still image, and any slide whose text uses `{result.*}` are drawn
+after the browser scenes, before the video is assembled, from that run's report, stills and captures; their
+narration is voiced then too (its words are known in advance: "2 of 3 criteria met" comes from the results). The rest
+are drawn first, as always. Each expanded slide is written to `<run>/slides/<id>.json` (image paths relative to the
+run folder). `validate` draws post-run slides from its dry run's results.
+
+**Bookends.** `"bookends": true` on the tour or in platform.json (or `--bookends` on run, render and validate;
+`--no-bookends` turns them off; the option wins, then the tour, then the platform) adds `title` and `criteria` before
+the first scene and `results` and `closing` after the last, with their default narration ("This video shows RMS-6795:
+… It covers three acceptance criteria."); `criteria` and `results` are left out when the story has no acceptance
+criteria. `"bookends": { "start": ["title", "problem"], "end": ["closing"] }` picks the templates for each end. Bookend
+scenes don't count in scene numbers as written (`still`, `how-to`). `generate` turns bookends on for a story.
+
+**Brand theme.** `"slides": { "theme", "accent", "footer", "logo", "font" }` in platform.json gives every tour of a
+team one look (a tour's own `slides` keys win): `logo` is an image path, `font` a CSS font-family list or a
+`.woff2` / `.woff` / `.ttf` / `.otf` file, both relative to the file that sets them. The title and closing slides use
+the logo.
+
+**The builder.**
+
+```
+aft slides templates [--json]                                  # the templates and their fields
+aft slide add <tour.json> --template criteria [--after N] [--json]   # inserts a filled-in scene (default: at the end); data { tour, scene, template }
+aft render <tour.json> --slides-only                           # every slide as a picture in seconds
+```
+
+`slide add` writes the tour file (schema-checked) with the template's starter fields (images as `{ "capture": {} }`
+to fill in). In markdown, a `Template: before-after` line under a heading sets the section's template, and a line of
+two or more images, `![Before](old.png) ![After](new.png)`, becomes `images` with those labels. The UI's tour editor
+has a **Slides** panel: a template gallery to insert from, each slide's fields as a form from the schema, images
+dropped in (saved under the tour's `images/`), annotation boxes and arrows drawn with the mouse, and a live preview of
+one slide (`POST /api/slide-preview`, with its fit warnings).
 
 ## Findings: what a spike concluded, with the run that showed it
 
@@ -1046,7 +1143,7 @@ tour.json → a run (platform composition, launch/attach, login, hooks, fixtures
 fixtures, init · `platform-cli.mjs` `aft platform` · `session.mjs` / `session-daemon.mjs` sessions, snapshot, locate,
 try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mjs` the app a command targets · `recorder.mjs` Tour (paced recording, cursor, trace, mask) · `discover.mjs` crawl ·
 `plan.mjs` heuristic and Claude planners, stories · `converse.mjs` generate as a conversation · `capture.mjs` recording by hand ·
-`narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
+`narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines, slide previews · `slide-templates.mjs` standard slides: the template registry, bindings, bookends · `slide-capture.mjs` slide images captured off camera during the run (captures.json) · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
 `doctor.mjs` checks · `leases.mjs` leases between aft processes (heartbeats, run slots) · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
 decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
 hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results · `mcp.mjs` the MCP server: tools, jobs, policy, stdio · `mcp-http.mjs` its HTTP transport, tokens, signed links, audit. Tests: see "Tests" below.

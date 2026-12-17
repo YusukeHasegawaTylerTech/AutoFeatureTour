@@ -192,9 +192,68 @@
         "footer": {
           "type": "string",
           "description": "Footer text on every slide."
+        },
+        "logo": {
+          "type": "string",
+          "description": "A logo image drawn on title, closing and framed slides; a path relative to the file that sets it (platform.json or the tour)."
+        },
+        "font": {
+          "type": "string",
+          "description": "The slides' font: a CSS font-family list (\"Inter, Segoe UI, sans-serif\"), or a .woff2 / .woff / .ttf / .otf file relative to the file that sets it."
         }
       },
       "additionalProperties": false
+    },
+    "bookends": {
+      "description": "Standard slides added with no authoring (--bookends / --no-bookends win): true adds title and criteria at the start and results and closing at the end (criteria and results only when the story has acceptance criteria); or { \"start\", \"end\" }: the templates to add at each end, in order.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "description": "Which templates to add at each end.",
+          "properties": {
+            "start": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "title",
+                  "problem",
+                  "criteria",
+                  "screenshot",
+                  "before-after",
+                  "gallery",
+                  "how-to",
+                  "section",
+                  "results",
+                  "closing"
+                ]
+              },
+              "description": "Templates before the first scene."
+            },
+            "end": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "title",
+                  "problem",
+                  "criteria",
+                  "screenshot",
+                  "before-after",
+                  "gallery",
+                  "how-to",
+                  "section",
+                  "results",
+                  "closing"
+                ]
+              },
+              "description": "Templates after the last scene."
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "voice": {
       "type": "string",

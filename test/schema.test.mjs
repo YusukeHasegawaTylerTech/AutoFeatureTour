@@ -75,3 +75,68 @@ test('a generated tour.json names its schema', async () => {
   assert.deepEqual(check('tour', doc), []);
   assert.equal(tour.$schema, doc.$schema);
 });
+
+// ---- Standard slides: templates, images, annotations, captures, bookends, brand theme --------------------------------
+
+const TEMPLATES = ['title', 'problem', 'criteria', 'screenshot', 'before-after', 'gallery', 'how-to', 'section', 'results', 'closing'];
+const tourWith = (...slides) => ({ story: { id: 'DEMO-1', title: 'Demo', acceptanceCriteria: ['a', 'b'] },
+  scenes: [{ title: 'App', narration: 'n', steps: [{ goto: '/' }] }, ...slides.map(slide => (slide.template ? { slide } : { title: 'Slide', narration: 'n', slide }))] });
+
+test('the template enum is the contract\'s list, in order', () => {
+  assert.deepEqual(SCHEMAS.tour.properties.scenes.items.properties.slide.properties.template.enum, TEMPLATES);
+});
+
+test('every template, image object, annotation, bookends and the brand theme are valid', () => {
+  const doc = tourWith(
+    ...TEMPLATES.map(template => ({ template })),
+    { template: 'title', kicker: '{story.id}', heading: '{story.title}', subtitle: '{platform} · {run.date}', reveal: true, dim: true, theme: 'light', accent: '#c53030' },
+    { template: 'problem', body: '{story.description}', who: 'Clerks', goal: 'Fewer mistakes' },
+    { template: 'criteria', marks: true, bullets: ['{criteria}'] }, { template: 'criteria', marks: 'auto' }, { template: 'criteria', marks: false },
+    { template: 'screenshot', image: 'shot.png' },
+    { template: 'screenshot', image: { file: 'shot.png', fit: 'cover', crop: { x: 0, y: 0.1, w: 0.5, h: 0.5 }, zoom: { x: 0.2, y: 0.2, w: 0.1, h: 0.1 }, caption: 'The form',
+      annotations: [{ box: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 }, label: 'Save', style: 'arrow', tone: 'ok', n: 2 }, { box: { x: 0, y: 0, w: 1, h: 1 }, style: 'blur' }] } },
+    { template: 'screenshot', image: { capture: { url: '/orders/1', highlight: { role: 'button', name: 'Save' }, label: 'Here', style: 'marker', crop: 'element', pad: 12, waitFor: 'Orders' },
+      zoom: true, annotations: [{ target: { label: 'Customer' }, label: 'Who' }, { target: '#total', style: 'blur' }] } },
+    { template: 'screenshot', image: { capture: {} } },
+    { template: 'before-after', images: [{ still: 1, label: 'Before' }, { still: 'App', label: 'After' }] },
+    { template: 'gallery', images: [{ file: 'a.png', caption: 'A' }, 'b.png', { capture: { highlight: 'Save' } }] },
+    { template: 'how-to', scenes: [1, 'App'] },
+    { template: 'section', heading: 'Part two' },
+    { template: 'results', callout: '{result.verdict}', note: '{result.met} of {result.total}' },
+    { template: 'closing', callout: 'Ship it', cta: 'Try it on QA', contact: '#team-channel' },
+    { heading: 'A hand-made slide', images: [{ file: 'x.png' }], image: { still: 1 } },
+  );
+  assert.deepEqual(check('tour', doc), []);
+  for (const bookends of [true, false, { start: ['title', 'criteria'], end: ['results', 'closing'] }, { end: ['closing'] }]) {
+    assert.deepEqual(check('tour', { ...doc, bookends, slides: { theme: 'dark', logo: 'logo.svg', font: 'Inter, sans-serif', footer: 'f' } }), []);
+    assert.deepEqual(check('platform', { bookends, slides: { logo: 'brand/logo.png', font: 'brand/font.woff2', accent: '#123456' } }), []);
+  }
+});
+
+test('a template scene needs no title and no narration; a plain slide still needs a title', () => {
+  assert.deepEqual(check('tour', { scenes: [{ slide: { template: 'closing' } }] }), []);
+  assert.notDeepEqual(check('tour', { scenes: [{ slide: { heading: 'x' } }] }), []);
+});
+
+test('slide image problems are reported per path', () => {
+  const one = (slide, re) => {
+    const p = check('tour', tourWith(slide));
+    assert.ok(p.some(x => re.test(x)), `no problem matching ${re}:\n${p.join('\n')}`);
+  };
+  one({ template: 'screenshot', image: { file: 'a.png', capture: {} } }, /^scenes\[1\]\.slide\.image: expected an image object with exactly one of "file", "capture" or "still"$/);
+  one({ template: 'screenshot', image: { caption: 'x' } }, /^scenes\[1\]\.slide\.image: expected an image object with exactly one of/);
+  one({ template: 'screenshot', image: { file: 'a.png', annotations: [{ label: 'x' }] } }, /^scenes\[1\]\.slide\.image\.annotations\[0\]: expected an annotation with exactly one of "box" or "target"$/);
+  one({ template: 'screenshot', image: { file: 'a.png', crop: { x: 0, y: 0, w: 1.5, h: 1 } } }, /^scenes\[1\]\.slide\.image\.crop\.w: must be <= 1$/);
+  one({ template: 'screenshot', image: { file: 'a.png', crop: { x: 0, y: 0, w: 1 } } }, /^scenes\[1\]\.slide\.image\.crop: missing "h"$/);
+  one({ template: 'slideshow' }, /^scenes\[1\]\.slide\.template: expected one of "title", "problem", "criteria"/);
+  one({ template: 'screenshot', image: { capture: { url: '/x', zoom: 2 } } }, /^scenes\[1\]\.slide\.image\.capture: unknown key "zoom"$/);
+  one({ template: 'gallery', images: [{ file: 'a.png', capture: {} }] }, /^scenes\[1\]\.slide\.images\[0\]: expected an image object with exactly one of/);
+  const p = check('tour', { ...tourWith(), bookends: { start: ['intro'] } });
+  assert.ok(p.some(x => /^bookends/.test(x)), p.join('\n'));
+});
+
+test('the template enum matches the registry (src/slide-templates.mjs)', async t => {
+  if (!fs.existsSync(path.join(root, 'src', 'slide-templates.mjs'))) return t.skip('src/slide-templates.mjs is not there yet');
+  const { listTemplates } = await import('../src/slide-templates.mjs');
+  assert.deepEqual(listTemplates().map(x => x.name), SCHEMAS.tour.properties.scenes.items.properties.slide.properties.template.enum);
+});
