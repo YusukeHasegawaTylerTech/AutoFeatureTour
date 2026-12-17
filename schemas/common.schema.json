@@ -151,6 +151,238 @@
         "$ref": "#/$defs/step"
       }
     },
+    "box": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ],
+      "description": "A rectangle on an image, as fractions (0 to 1) of the source image, before any crop: { \"x\", \"y\", \"w\", \"h\" }.",
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Left edge, as a fraction of the image width."
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Top edge, as a fraction of the image height."
+        },
+        "w": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Width, as a fraction of the image width."
+        },
+        "h": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Height, as a fraction of the image height."
+        }
+      }
+    },
+    "captureSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A screenshot of the app taken off camera during the run (after the previous scene), with the platform mask applied: <run>/captures/<id>.png, listed in captures.json. Reused with --reuse while its scene is reused and the capture is unchanged.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "A path under the baseUrl, opened in a new page of the run's browser. Omitted: the main page as the previous scene left it."
+        },
+        "highlight": {
+          "$ref": "#/$defs/locator",
+          "description": "An element to point out: its box becomes the first annotation of the image, with no hand coordinates."
+        },
+        "label": {
+          "type": "string",
+          "description": "The label of the highlight's annotation."
+        },
+        "style": {
+          "enum": [
+            "box",
+            "arrow",
+            "marker",
+            "blur"
+          ],
+          "description": "How the highlight is drawn (default box)."
+        },
+        "crop": {
+          "enum": [
+            "viewport",
+            "element"
+          ],
+          "description": "viewport (default): the visible page; element: the highlighted element and \"pad\" around it (needs \"highlight\")."
+        },
+        "pad": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Pixels around the element with \"crop\": \"element\" (default 24)."
+        },
+        "waitFor": {
+          "$ref": "#/$defs/locator",
+          "description": "Wait for this element to be visible before taking the screenshot."
+        }
+      }
+    },
+    "annotation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A mark on an image: a box, an arrow, a numbered marker or a blur, at a box or around a target element. Builds in with the slide's \"reveal\".",
+      "properties": {
+        "box": {
+          "$ref": "#/$defs/box",
+          "description": "Where, as fractions of the source image."
+        },
+        "target": {
+          "$ref": "#/$defs/locator",
+          "description": "Capture images only: an element whose box on the capture is the place (found when the capture is taken; not found is a SCRIPT failure)."
+        },
+        "label": {
+          "type": "string",
+          "description": "Text beside the mark."
+        },
+        "style": {
+          "enum": [
+            "box",
+            "arrow",
+            "marker",
+            "blur"
+          ],
+          "description": "box (default): an outline; arrow: an arrow pointing at it; marker: a numbered dot; blur: hides what is there (PII)."
+        },
+        "tone": {
+          "enum": [
+            "ok",
+            "warn",
+            "bad",
+            "info"
+          ],
+          "description": "Colour: ok (green), warn (amber), bad (red), info (accent, default)."
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The number on a marker (default: its position among the image's annotations)."
+        }
+      },
+      "allOf": [
+        {
+          "description": "an annotation with exactly one of \"box\" or \"target\"",
+          "oneOf": [
+            {
+              "required": [
+                "box"
+              ]
+            },
+            {
+              "required": [
+                "target"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "imageSpec": {
+      "type": [
+        "string",
+        "object"
+      ],
+      "additionalProperties": false,
+      "description": "An image: a file (relative to the tour), or { \"file\" | \"capture\" | \"still\", \"label\", \"caption\", \"fit\", \"crop\", \"zoom\", \"annotations\" } with exactly one of file, capture or still.",
+      "properties": {
+        "file": {
+          "type": "string",
+          "description": "An image file (png, jpg, gif, svg, webp), relative to the tour file."
+        },
+        "capture": {
+          "$ref": "#/$defs/captureSpec",
+          "description": "A screenshot of the app taken off camera during the run ({} : the page as the previous scene left it)."
+        },
+        "still": {
+          "description": "The run's own still of a scene (screens/): its number as written in the file (bookends not counted) or its title.",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "label": {
+          "type": "string",
+          "description": "A label over the image (\"Before\", \"After\")."
+        },
+        "caption": {
+          "type": "string",
+          "description": "A line under the image."
+        },
+        "fit": {
+          "enum": [
+            "contain",
+            "cover"
+          ],
+          "description": "contain (default): the whole image, letterboxed; cover: fills its frame, cropping the edges."
+        },
+        "crop": {
+          "$ref": "#/$defs/box",
+          "description": "Show only this part of the image (fractions of the source image)."
+        },
+        "zoom": {
+          "description": "An inset, magnified view of this part of the image; true: of the highlight (or the first annotation box).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/box"
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "annotations": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "$ref": "#/$defs/annotation"
+          },
+          "description": "Marks on the image (boxes, arrows, numbered markers, blurs). A capture's highlight comes first."
+        }
+      },
+      "if": {
+        "type": "object"
+      },
+      "then": {
+        "description": "an image object with exactly one of \"file\", \"capture\" or \"still\"",
+        "oneOf": [
+          {
+            "required": [
+              "file"
+            ]
+          },
+          {
+            "required": [
+              "capture"
+            ]
+          },
+          {
+            "required": [
+              "still"
+            ]
+          }
+        ]
+      }
+    },
     "hook": {
       "description": "A setup/teardown hook, run off camera with BASE_URL, RUN_DIR and RUN_TAG set.",
       "anyOf": [

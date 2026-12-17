@@ -435,8 +435,73 @@
                 ]
               },
               "image": {
+                "$ref": "common.schema.json#/$defs/imageSpec",
+                "description": "An image: a file (png, jpg, gif, svg, webp) relative to the tour file, or { \"file\" | \"capture\" | \"still\", \"label\", \"caption\", \"fit\", \"crop\", \"zoom\", \"annotations\" }. Beside the other content when it is written last, else a block of its own."
+              },
+              "images": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 6,
+                "items": {
+                  "$ref": "common.schema.json#/$defs/imageSpec"
+                },
+                "description": "Several images (files, captures or stills), each with its label, caption, fit, crop, zoom and annotations. gallery: 2 to 4 in a grid (validate warns about more); before-after: images[0] beside images[1]."
+              },
+              "template": {
+                "enum": [
+                  "title",
+                  "problem",
+                  "criteria",
+                  "screenshot",
+                  "before-after",
+                  "gallery",
+                  "how-to",
+                  "section",
+                  "results",
+                  "closing"
+                ],
+                "description": "A standard slide (src/slide-templates.mjs): the template supplies the layout, reveal, tones and default text (heading, narration), filled in from the story, the platform and the run with {story.id}, {criteria}, {result.verdict}… bindings. A template scene needs no title or narration. Common keys (kicker, heading, subtitle, body, bullets, callout, note, reveal, dim, theme, accent) work on any template. Templates: title: the ticket id, title, app, date and audience (from story, platform, run). problem: the problem, who it affects, the goal (body, default the story description; who; goal). criteria: the acceptance criteria, numbered; with ticks (✓ met, ✗ not met, △ known issue) after the run (marks). screenshot: one image, large, with annotations and an optional zoom (image: a file, a capture or a still). before-after: two images side by side with labels (images[0], images[1]). gallery: 2 to 4 images in a grid with captions (images). how-to: numbered steps, each with a thumbnail, from the tour's scenes (scenes; drawn after the run). section: a divider between parts (heading). results: the verdict, the criteria table and stats (scenes, checks, time) from report.json (drawn after the run). closing: the takeaway and a call to action (callout, cta, contact; the audience's outro)."
+              },
+              "marks": {
+                "enum": [
+                  true,
+                  false,
+                  "auto"
+                ],
+                "description": "criteria template: ✓ / ✗ / △ per criterion from the run. \"auto\" (default): ticks when the scene comes after the last browser scene; true: always (the slide is drawn after the run); false: a plain numbered list."
+              },
+              "scenes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  ]
+                },
+                "description": "how-to template: the scenes it lists, by number as written in the file or by title (default: every filmed browser scene)."
+              },
+              "who": {
                 "type": "string",
-                "description": "An image (png, jpg, gif, svg, webp), relative to the tour file: beside the other content when it is written last, else a block of its own."
+                "description": "problem template: who the problem affects."
+              },
+              "goal": {
+                "type": "string",
+                "description": "problem template: what the change is for."
+              },
+              "cta": {
+                "type": "string",
+                "description": "closing template: the call to action (\"Try it on QA today\")."
+              },
+              "contact": {
+                "type": "string",
+                "description": "closing template: who to ask (a name, a channel, an address)."
               },
               "chart": {
                 "type": "object",
@@ -636,6 +701,18 @@
               "slide": {
                 "required": [
                   "use"
+                ]
+              }
+            }
+          },
+          {
+            "required": [
+              "slide"
+            ],
+            "properties": {
+              "slide": {
+                "required": [
+                  "template"
                 ]
               }
             }
@@ -1513,9 +1590,68 @@
         "footer": {
           "type": "string",
           "description": "Footer text on every slide."
+        },
+        "logo": {
+          "type": "string",
+          "description": "A logo image drawn on title, closing and framed slides; a path relative to the file that sets it (platform.json or the tour)."
+        },
+        "font": {
+          "type": "string",
+          "description": "The slides' font: a CSS font-family list (\"Inter, Segoe UI, sans-serif\"), or a .woff2 / .woff / .ttf / .otf file relative to the file that sets it."
         }
       },
       "additionalProperties": false
+    },
+    "bookends": {
+      "description": "Standard slides added with no authoring (--bookends / --no-bookends win): true adds title and criteria at the start and results and closing at the end (criteria and results only when the story has acceptance criteria); or { \"start\", \"end\" }: the templates to add at each end, in order.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "description": "Which templates to add at each end.",
+          "properties": {
+            "start": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "title",
+                  "problem",
+                  "criteria",
+                  "screenshot",
+                  "before-after",
+                  "gallery",
+                  "how-to",
+                  "section",
+                  "results",
+                  "closing"
+                ]
+              },
+              "description": "Templates before the first scene."
+            },
+            "end": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "title",
+                  "problem",
+                  "criteria",
+                  "screenshot",
+                  "before-after",
+                  "gallery",
+                  "how-to",
+                  "section",
+                  "results",
+                  "closing"
+                ]
+              },
+              "description": "Templates after the last scene."
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "pages": {
       "type": "string",

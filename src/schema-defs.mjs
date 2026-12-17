@@ -63,6 +63,61 @@ const common = {
   },
 };
 
+// ---- Slide images: files, captures and stills, with annotations (src/slide-templates.mjs, src/slide-capture.mjs) ----
+
+const TEMPLATE_NAMES = ['title', 'problem', 'criteria', 'screenshot', 'before-after', 'gallery', 'how-to', 'section', 'results', 'closing'];
+const ANNOTATION_STYLES = ['box', 'arrow', 'marker', 'blur'];
+const fraction = d => ({ type: 'number', minimum: 0, maximum: 1, description: d });
+common.$defs.box = {
+  type: 'object', additionalProperties: false, required: ['x', 'y', 'w', 'h'],
+  description: 'A rectangle on an image, as fractions (0 to 1) of the source image, before any crop: { "x", "y", "w", "h" }.',
+  properties: { x: fraction('Left edge, as a fraction of the image width.'), y: fraction('Top edge, as a fraction of the image height.'),
+    w: fraction('Width, as a fraction of the image width.'), h: fraction('Height, as a fraction of the image height.') },
+};
+common.$defs.captureSpec = {
+  type: 'object', additionalProperties: false,
+  description: 'A screenshot of the app taken off camera during the run (after the previous scene), with the platform mask applied: <run>/captures/<id>.png, listed in captures.json. Reused with --reuse while its scene is reused and the capture is unchanged.',
+  properties: {
+    url: str('A path under the baseUrl, opened in a new page of the run\'s browser. Omitted: the main page as the previous scene left it.'),
+    highlight: { $ref: '#/$defs/locator', description: 'An element to point out: its box becomes the first annotation of the image, with no hand coordinates.' },
+    label: str('The label of the highlight\'s annotation.'),
+    style: { enum: ANNOTATION_STYLES, description: 'How the highlight is drawn (default box).' },
+    crop: { enum: ['viewport', 'element'], description: 'viewport (default): the visible page; element: the highlighted element and "pad" around it (needs "highlight").' },
+    pad: { type: 'number', minimum: 0, description: 'Pixels around the element with "crop": "element" (default 24).' },
+    waitFor: { $ref: '#/$defs/locator', description: 'Wait for this element to be visible before taking the screenshot.' },
+  },
+};
+common.$defs.annotation = {
+  type: 'object', additionalProperties: false,
+  description: 'A mark on an image: a box, an arrow, a numbered marker or a blur, at a box or around a target element. Builds in with the slide\'s "reveal".',
+  properties: {
+    box: { $ref: '#/$defs/box', description: 'Where, as fractions of the source image.' },
+    target: { $ref: '#/$defs/locator', description: 'Capture images only: an element whose box on the capture is the place (found when the capture is taken; not found is a SCRIPT failure).' },
+    label: str('Text beside the mark.'),
+    style: { enum: ANNOTATION_STYLES, description: 'box (default): an outline; arrow: an arrow pointing at it; marker: a numbered dot; blur: hides what is there (PII).' },
+    tone: { enum: ['ok', 'warn', 'bad', 'info'], description: 'Colour: ok (green), warn (amber), bad (red), info (accent, default).' },
+    n: { type: 'integer', minimum: 0, description: 'The number on a marker (default: its position among the image\'s annotations).' },
+  },
+  allOf: [{ description: 'an annotation with exactly one of "box" or "target"', oneOf: [{ required: ['box'] }, { required: ['target'] }] }],
+};
+common.$defs.imageSpec = {
+  type: ['string', 'object'], additionalProperties: false,
+  description: 'An image: a file (relative to the tour), or { "file" | "capture" | "still", "label", "caption", "fit", "crop", "zoom", "annotations" } with exactly one of file, capture or still.',
+  properties: {
+    file: str('An image file (png, jpg, gif, svg, webp), relative to the tour file.'),
+    capture: { $ref: '#/$defs/captureSpec', description: 'A screenshot of the app taken off camera during the run ({} : the page as the previous scene left it).' },
+    still: { description: 'The run\'s own still of a scene (screens/): its number as written in the file (bookends not counted) or its title.', anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', minLength: 1 }] },
+    label: str('A label over the image ("Before", "After").'),
+    caption: str('A line under the image.'),
+    fit: { enum: ['contain', 'cover'], description: 'contain (default): the whole image, letterboxed; cover: fills its frame, cropping the edges.' },
+    crop: { $ref: '#/$defs/box', description: 'Show only this part of the image (fractions of the source image).' },
+    zoom: { description: 'An inset, magnified view of this part of the image; true: of the highlight (or the first annotation box).', anyOf: [{ $ref: '#/$defs/box' }, { const: true }] },
+    annotations: { type: 'array', maxItems: 12, items: { $ref: '#/$defs/annotation' }, description: 'Marks on the image (boxes, arrows, numbered markers, blurs). A capture\'s highlight comes first.' },
+  },
+  if: { type: 'object' },
+  then: { description: 'an image object with exactly one of "file", "capture" or "still"', oneOf: [{ required: ['file'] }, { required: ['capture'] }, { required: ['still'] }] },
+};
+
 // A hook can look test data up (a record id from a query) instead of the tour hard-coding it: "output" makes its
 // stdout (or the HTTP response) data for the run's steps, as {data.<key>}.
 const NAME = { type: 'string', pattern: '^[A-Za-z0-9_-]+$' };
@@ -336,6 +391,19 @@ const environment = obj('One deployment of the app.', {
 const tone = { enum: ['ok', 'warn', 'bad', 'info'], description: 'Colour: ok (green), warn (amber), bad (red), info (accent).' };
 const tonedText = { description: 'Text, or { "text", "tone" }. A leading ✓ (ok), △ or ⚠ (warn), ✗ (bad) or ℹ (info) sets the tone too.',
   anyOf: [{ type: 'string' }, obj('Text with a tone.', { text: str('The text.'), tone }, { required: ['text'] })] };
+const TEMPLATE = { enum: TEMPLATE_NAMES, description: [
+  'A standard slide (src/slide-templates.mjs): the template supplies the layout, reveal, tones and default text (heading, narration), filled in from the story, the platform and the run with {story.id}, {criteria}, {result.verdict}… bindings. A template scene needs no title or narration. Common keys (kicker, heading, subtitle, body, bullets, callout, note, reveal, dim, theme, accent) work on any template. Templates:',
+  'title: the ticket id, title, app, date and audience (from story, platform, run).',
+  'problem: the problem, who it affects, the goal (body, default the story description; who; goal).',
+  'criteria: the acceptance criteria, numbered; with ticks (✓ met, ✗ not met, △ known issue) after the run (marks).',
+  'screenshot: one image, large, with annotations and an optional zoom (image: a file, a capture or a still).',
+  'before-after: two images side by side with labels (images[0], images[1]).',
+  'gallery: 2 to 4 images in a grid with captions (images).',
+  'how-to: numbered steps, each with a thumbnail, from the tour\'s scenes (scenes; drawn after the run).',
+  'section: a divider between parts (heading).',
+  'results: the verdict, the criteria table and stats (scenes, checks, time) from report.json (drawn after the run).',
+  'closing: the takeaway and a call to action (callout, cta, contact; the audience\'s outro).',
+].join(' ') };
 const slide = obj('A still slide instead of steps: drawn without a browser or app (no url, steps or camera), narrated like any scene. A tour can be all slides (an explainer) or mix slides with recorded scenes. Content blocks (body, bullets, code, table, columns, stats, flow, callout, image) are drawn in the order they are written.', {
   kicker: str('A small label above the heading ("Concern 1 · Context limits").'),
   heading: str('The heading (default: the scene title). **bold**, *italic* and `code` work in every text field.'),
@@ -351,7 +419,15 @@ const slide = obj('A still slide instead of steps: drawn without a browser or ap
     items: obj('A number.', { value: str('The number, as shown.'), label: str('What it is.'), tone }, { required: ['value'] }) },
   flow: { type: 'array', items: tonedText, minItems: 2, maxItems: 9, description: 'Boxes left to right. Between boxes: an arrow, or a connector written as its own item: "+", "=", "→", "&", "or", "vs" (["Rules", "+", "Form", "→", "Decision"]).' },
   callout: { description: 'The takeaway, in a coloured box: text, or { "text", "tone" } (default info).', anyOf: [{ type: 'string' }, obj('A callout.', { text: str('The text.'), tone }, { required: ['text'] })] },
-  image: str('An image (png, jpg, gif, svg, webp), relative to the tour file: beside the other content when it is written last, else a block of its own.'),
+  image: { $ref: 'common.schema.json#/$defs/imageSpec', description: 'An image: a file (png, jpg, gif, svg, webp) relative to the tour file, or { "file" | "capture" | "still", "label", "caption", "fit", "crop", "zoom", "annotations" }. Beside the other content when it is written last, else a block of its own.' },
+  images: { type: 'array', minItems: 1, maxItems: 6, items: ref('imageSpec'), description: 'Several images (files, captures or stills), each with its label, caption, fit, crop, zoom and annotations. gallery: 2 to 4 in a grid (validate warns about more); before-after: images[0] beside images[1].' },
+  template: TEMPLATE,
+  marks: { enum: [true, false, 'auto'], description: 'criteria template: ✓ / ✗ / △ per criterion from the run. "auto" (default): ticks when the scene comes after the last browser scene; true: always (the slide is drawn after the run); false: a plain numbered list.' },
+  scenes: { type: 'array', minItems: 1, items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', minLength: 1 }] }, description: 'how-to template: the scenes it lists, by number as written in the file or by title (default: every filmed browser scene).' },
+  who: str('problem template: who the problem affects.'),
+  goal: str('problem template: what the change is for.'),
+  cta: str('closing template: the call to action ("Try it on QA today").'),
+  contact: str('closing template: who to ask (a name, a channel, an address).'),
   chart: obj('Horizontal bars (a ```chart block in markdown: "label | value" lines).', {
     bars: { type: 'array', minItems: 1, maxItems: 10, items: obj('A bar.', { label: str('What it is.'), value: { type: 'number', description: 'Its length.' }, tone }, { required: ['label', 'value'] }) },
     unit: str('Shown after each value ("ms", "tokens").'), max: { type: 'number', description: 'The full-length value (default: the largest).' } }, { required: ['bars'] }),
@@ -364,7 +440,11 @@ const slide = obj('A still slide instead of steps: drawn without a browser or ap
   dim: bool('With "reveal": earlier items fade as each new one appears, so the current point stands out.'),
   use: str('A shared slide: platforms/<p>/slides/<name>.json, slides/<name>.json beside the tour, or a path to a .json file ({ "title", "narration", "slide" } or a slide). The other keys of this slide, and the narration of the scene, override it.'),
 });
-const slideStyle = obj('How slide scenes look (a platform\'s apply to its tours; the tour\'s win).', { theme: { enum: ['dark', 'light'], description: 'Default dark.' }, accent: str('Accent colour (CSS), e.g. "#1f6fd1".'), footer: str('Footer text on every slide.') });
+const slideStyle = obj('How slide scenes look (a platform\'s apply to its tours; the tour\'s win).', { theme: { enum: ['dark', 'light'], description: 'Default dark.' }, accent: str('Accent colour (CSS), e.g. "#1f6fd1".'), footer: str('Footer text on every slide.'),
+  logo: str('A logo image drawn on title, closing and framed slides; a path relative to the file that sets it (platform.json or the tour).'),
+  font: str('The slides\' font: a CSS font-family list ("Inter, Segoe UI, sans-serif"), or a .woff2 / .woff / .ttf / .otf file relative to the file that sets it.') });
+const bookends = { description: 'Standard slides added with no authoring (--bookends / --no-bookends win): true adds title and criteria at the start and results and closing at the end (criteria and results only when the story has acceptance criteria); or { "start", "end" }: the templates to add at each end, in order.',
+  anyOf: [{ type: 'boolean' }, obj('Which templates to add at each end.', { start: { type: 'array', items: { enum: TEMPLATE_NAMES }, description: 'Templates before the first scene.' }, end: { type: 'array', items: { enum: TEMPLATE_NAMES }, description: 'Templates after the last scene.' } })] };
 const scene = obj('One scene: narration over the steps that show it.', {
   slide,
   platform: str('This scene runs on another app: platforms/<name>/ (its baseUrl, login, known issues, fragments and data). Its sign-in is its own saved login, loaded into the same browser; pick its environment and role in the tour "platforms".'),
@@ -377,7 +457,7 @@ const scene = obj('One scene: narration over the steps that show it.', {
   unresolved: { type: 'array', items: { type: 'string' }, description: 'Story items the generator could not map to the app; recording refuses until resolved.' },
   todo: str('Work left for a person; recording refuses until removed.'),
   hold: num('Seconds the scene stays on screen after its narration ends, instead of the default pause (--tail, 0.75 s).', { minimum: 0 }),
-}, { anyOf: [{ required: ['title'] }, { required: ['slide'], properties: { slide: { required: ['use'] } } }] });
+}, { anyOf: [{ required: ['title'] }, { required: ['slide'], properties: { slide: { required: ['use'] } } }, { required: ['slide'], properties: { slide: { required: ['template'] } } }] });
 
 const story = obj('The user story the tour verifies.', {
   id: str('Ticket id, e.g. TODO-202 (used in the run folder name).'), title: str('Story title.'), description: str('Story text.'),
@@ -416,7 +496,7 @@ export const SCHEMAS = {
       allowMocks: bool('Permit "mock" steps. Mocked responses are listed in the report; scenes a mock answered in get a "simulated data" caption. Refused for "style": "verification".'),
       mocks: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' }, description: 'Mock sets from the platform\'s mocks/ folder, applied off camera before the first scene (needs allowMocks).' },
       video,
-      slides: slideStyle,
+      slides: slideStyle, bookends,
       pages: str('Stand-alone tours only: a folder of static pages (relative to the tour file) served on a free local port for the run. It is the tour\'s baseUrl, so goto paths are files in it ("index.html?s=2"). Copied into the run folder with the tour.'),
       comment: str('A note for people.'), style: str('Generation hint (verification, demo, training, explainer); the engine ignores it, except that an explainer gets no review of criteria.'),
       generatedBy: str('Which planner wrote it.'), plannedAt: str('When it was generated.'), draft: bool('Generated with gaps; recording refuses unless --allow-draft.'),
@@ -432,7 +512,7 @@ export const SCHEMAS = {
   }),
   platform: file('platform', 'AutoFeatureTour platform (platforms/<name>/platform.json)', 'How the app behaves wherever it runs.', {
     type: 'object', additionalProperties: false,
-    properties: { ...$schemaProp, comment: str('A note for people.'), ready, errors, appErrors, ignore: appErrors.properties.ignore, mask, pronounce, viewport, slides: slideStyle, voice: str('The default narrator for the tours of this platform (aft voices lists them).'), rate: num('Default speaking rate, -10 to 10.', { minimum: -10, maximum: 10 }),
+    properties: { ...$schemaProp, comment: str('A note for people.'), ready, errors, appErrors, ignore: appErrors.properties.ignore, mask, pronounce, viewport, slides: slideStyle, bookends, voice: str('The default narrator for the tours of this platform (aft voices lists them).'), rate: num('Default speaking rate, -10 to 10.', { minimum: -10, maximum: 10 }),
       ignoreHTTPSErrors: bool('Accept self-signed certificates.'), startPath: str('Where sessions and discovery start (default /).'),
       discover: obj('Discovery hints.', { paths: { type: 'array', items: { type: 'string' }, description: 'Extra paths to crawl.' } }),
       concurrency, timeouts, retries: num('Retries for actions that time out (default 1).'), trace: bool('false: no trace.zip.'), video, workarounds, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
