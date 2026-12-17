@@ -65,6 +65,7 @@ aft run      my.tour.json --voice zira --rate 1                  # another narra
 aft run      my.tour.json --captions burn --highlight            # captions drawn into the video, the spoken word highlighted (see Captions)
 aft run      my.tour.json --timeline                            # a thin bar of machine time vs video time along the top (see Timeline)
 aft all      --story story.md --platform todomvc --llm claude                # story → script → dry run → video
+aft make     RMS-6795 [--app https://qa.example.com/] [--publish]            # ticket → passing video, nobody at the keyboard (see Ticket to video)
 aft batch    platforms/todomvc/tours/ --reset --speech silent                # several tours in order, one reset first
 aft ui                                                                       # the local web UI (ui/README.md); Ctrl+C stops it
 aft mcp                                                                      # the commands as MCP tools for an agent (stdio); --http for a team (see MCP server)
@@ -705,6 +706,8 @@ takes the server down and leases, run folders, redaction and exit classes are ex
 | `aft_read`, `aft_write` | a file on the server (images come back as images); write a tour, deck, story or notes (schema-checked) |
 | `aft_session`, `aft_snapshot`, `aft_locate`, `aft_try_step` | the iteration loop above |
 | `aft_validate`, `aft_run`, `aft_render`, `aft_generate`, `aft_batch`, `aft_stage` | the long commands, as jobs |
+| `aft_make` | ticket → video as a job: `story` is a key, an issue URL or the story's text (sent as `--text`); `app`, `platform`, `target`, `role`, `publish`, `rounds`, `look`, `audience`, `size` |
+| `aft_heal` | the targets a run healed; `apply` writes them into the tour (HTTP: only with `--allow-code`) |
 | `aft_job` | wait for a job again, its log, or `cancel` |
 | `aft_report` | a run folder's status, verdict, failing step, first cause, criteria, findings and files |
 | `aft_cleanup`, `aft_reset`, `aft_login`, `aft_suggest_fix`, `aft_export`, `aft_import` | as the commands |
@@ -754,6 +757,96 @@ What the HTTP server enforces (stdio: the person's own machine, none of it but p
   caller started last. Stages are per tour and environment (shared), and stage headless unless `headed`.
 - **Audit**: `.mcp-server/audit.jsonl`, one line per call (user, tool, arguments with secrets as `***`, outcome, job,
   run folder); run.json has `"requestedBy"`. `--llm claude` uses the server's Claude sign-in.
+
+## Ticket to video (aft make)
+
+One command from a ticket to a finished video, with nobody at the keyboard:
+
+```
+aft make RMS-6795 [--app https://qa.example.com/] [--publish]      # a Jira key, an issue URL, a story file, or "-" (stdin)
+aft make --text "APP-12 \"Export\" … Acceptance criteria: …"       # the story's text (what aft_make sends for an agent that has it)
+aft make <ref> --platform p --target qa --role user --rounds 4 --max-turns 6 --speech silent [--look …] [--audience …] [--size …]
+aft heal <run folder> [--apply]                                    # targets a run healed, written into its tour
+```
+
+**Intake** (`src/stories.mjs`). A key (`RMS-6795`) or URL (`…/browse/RMS-6795`, `?selectedIssue=RMS-6795`) is read
+over Jira REST with `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN` (an API token; in `.env`, never committed): summary,
+description, the acceptance criteria (a field named "Acceptance criteria", else the description's list), image
+attachments (at most 5, 10 MB each, into `story/attachments/`: context for the planner) and linked PRs. A file, stdin or
+`--text` goes through the same `parseStory` as `generate --story`. The story is kept as `story.json` and `story.md`.
+
+**Platform.** The issue's project key names it: `"projects": ["RMS"]` in `platforms/<p>/platform.json`; else the
+platform with an environment whose `baseUrl` is on `--app`'s origin (that environment is used); else one is made from
+`--app` (`aft platform init <project key, lowercased>`, `"projects"` filled in). `--platform` / `--target` pick one
+outright. An environment named prod / production / live is refused, given or found. If the app's start page lands on a
+sign-in (another origin, or a path like `/login`, `/signin`, `/sso`, `/auth`) and there is no saved login, `aft login
+--manual` opens a headed window **once** (the only interactive moment; a platform with no `login.json` gets one with a
+role and no steps, so runs load the login saved by hand). With no terminal to sign in from (the MCP server, a script),
+it stops with LOGIN (exit 6) and the exact command to run once.
+
+**Autopilot** (`src/autopilot.mjs`): `generate --converse` with the person replaced by rules. The agent explores a stage
+of the platform with snapshot / locate / try-step as in a conversation; every question it asks is answered by rule,
+recorded in `conversation.json` (`decisions`, `by: "autopilot"`, the rule) and, as an assumption, in the tour's
+`review.assumptions`:
+
+| question | answered |
+|---|---|
+| `choose-target` | the first option (the agent ranks them) |
+| `role` | the conversation's role, else the platform's default, else the first option |
+| `missing-data` | an option that creates it: made with `{run.tag}` in its name and pinned; else blocked |
+| `confirm-destructive` | yes only for what the run made itself (a pinned `{artifact.…}`, `{run.tag}`, `{vars.…}`); else blocked |
+| `criterion-ambiguous` | the first (literal) reading, kept as an open assumption for a person to confirm |
+| `blocked` | stops: the reason (the question, the failing request and status) is the blocker |
+| `record-this`, `free-text` | no person: build it with probes / take the most conservative option, said in the scene's todo |
+
+**Repair** (`repair.json`, schema `aft-repair/1`): up to `--rounds` (4) rounds of `aft validate` (each in
+`validations/`) → targets the run healed are applied → each blocking SCRIPT failure goes to `suggest-fix`; its step is
+applied only if it doesn't weaken a check (a `verify` stays a verify; its text, exactText, value, count, state, url
+and title stay; no `optional` or `knownIssue` added; a different target is fine) and it passes `try-step` on the stage,
+staged up to just before it → validate again. A CRITERION or APP failure, or an "app" diagnosis, is a **blocker**:
+the loop stops; checks are never edited to match the app. Scene problems (todo, unresolved, no steps) and failures
+inside fragments go back to the agent for one turn. The last passing validation is the final gate (no second one).
+
+**Recording.** Passed: `aft run <make run>/tour.json` records into a run folder of its own (`--look`, `--audience`,
+`--size`, `--speech`, `--voice` passed on only when given). Blocked: `blocked.tour.json`, slides only and no LLM (what
+failed: class, scene, step, error, first cause; the failure screenshot as `blocked/failure.png`; the criteria; look
+next), is recorded the same way, and the exit code is the blocker's: CRITERION 4, APP 5, SCRIPT 2 (steps it could not
+fix within the budget, or a question it had to block on).
+
+The make run folder, `out/<story id>/<YYYYMMDD-HHMMSS>-<id>/` (stderr says `make: run folder <path>` first): `story.json`,
+`story.md`, `story/attachments/`, `conversation.json`, `tour.json`, `stages/`, `validations/`, `repair.json`,
+`blocked.tour.json` (when blocked) and **`make.json`** (schema `aft-make/1`, rewritten at every phase change, so the UI
+and an agent can follow it): `{ schema, ref, story: { id, title, criteria }, platform, env, phase, round, rounds, turn,
+message, startedAt, updatedAt, result }`, phase one of intake, platform, login, exploring, repairing, recording,
+publishing, done, blocked, failed; `result: { state: passed | blocked | failed, verdict, video, recordRun, tour, repair,
+assumptions, blocker, published }`, which is also `--json`'s `data`.
+
+**Publishing** happens **only with `--publish`**, never otherwise, and never in tests (they answer every Jira request from a recorded
+file, `AFT_JIRA_FIXTURES=<file.json>`, and append writes to `<file>.posted.jsonl`). It posts one comment on the issue:
+the verdict line, the criteria table (id, text, status), and the video attached (a video over 100 MB: the link only).
+Through the MCP HTTP server the comment carries the video's signed link (`/files/…`). A story without an issue key
+can't be published (refused before anything runs). The MCP server's audit log marks every call with `publish`.
+
+**Self-healing locators.** Every target a run resolves leaves a fingerprint (role, name, testId, id, label, text,
+nearby text, tag, path) in `<tour>.locators.json` beside the tour (`x.tour.json` → `x.locators.json`; schema
+`aft-locators/1`; safe to delete, never listed as a tour). When a target isn't found, the stored alternatives are tried
+in order (testId, `#id`, role + name, label, text), each only if it matches exactly one visible element, then the closest
+same-role name on the page. A heal is a warning (`healed target <from> → <to> (<via>): aft heal <run folder> --apply
+writes it into the tour`), the step's report entry `healed`, and a review finding `heal|<scene-NN>|<step>`, left open.
+A check (`verify`) heals only its **target**, never its expected value, and only when it has an explicit condition
+(text, exactText, value, count, a state other than visible / hidden / detached) on a target that isn't a bare string or
+`{ text }`. `aft heal <run>` lists the heals (from report.json, else validation.json); `--apply` replaces only the
+target of each step's action in the tour, never inside a fragment (it names the fragment to edit).
+
+**Review findings it adds:** `heal|<scene-NN>|<step>` (kind `heal`: a target that healed, until applied or decided) and
+`assume|<id>` (kind `assumption`: what the autopilot assumed). `criterion-ambiguous` assumptions stay open (a person
+confirms the reading); the others carry an implied `accept` by the autopilot. An explicit `review.decisions` entry in
+the tour always wins.
+
+The benchmark (`AFT_BENCH=1 node --test test/bench/make.bench.mjs`, needs a todomvc platform and the machine's Claude)
+runs `aft make` on every `examples/stories/*.md` and writes `out/bench/<run>/bench.json` (`aft-bench/1`: per story
+state, exit code, machine seconds and repair rounds; `passRate`, `medianSeconds`): the share that passes with no person
+is the number to improve.
 
 ## Story to video (for agents)
 
@@ -1007,6 +1100,8 @@ runs on, and the tour picks that platform's environment and role:
 - **Rendering never depends on an LLM.** LLMs may write scripts; scripts are files a person can review.
 - `--llm claude` sends the discovery inventory, story text and the platform's notes to Claude; with `--converse` it also sends the live
   page's ARIA tree, text and errors from the probes (masked and redacted as reports are). Only use it where that's allowed.
+- `aft make` sends what `--converse` sends, plus the Jira issue's text and image attachments; it posts to the issue only
+  with `--publish`.
 - Never commit `out/`, `auth/`, `.sessions/`, `.locks/`, `.mcp-server/` or `.env`.
 
 ## Troubleshooting
@@ -1048,7 +1143,7 @@ try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mj
 `plan.mjs` heuristic and Claude planners, stories · `converse.mjs` generate as a conversation · `capture.mjs` recording by hand ·
 `narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
 `doctor.mjs` checks · `leases.mjs` leases between aft processes (heartbeats, run slots) · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
-decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
+decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `make.mjs` `aft make` (ticket → video) and `aft heal` · `stories.mjs` story intake, Jira REST, publishing · `autopilot.mjs` rule answers, the repair loop, the blocked deck · `locators.mjs` fingerprints, `<tour>.locators.json`, healing · `heal.mjs` `aft heal`'s plan and apply · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
 hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results · `mcp.mjs` the MCP server: tools, jobs, policy, stdio · `mcp-http.mjs` its HTTP transport, tokens, signed links, audit. Tests: see "Tests" below.
 
 ## Tests
@@ -1057,6 +1152,8 @@ hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` �
 npm test                 # unit tier: in-process tests only, under a minute; run it after every change
 npm run test:e2e         # every tier: the real CLI, browser, ffmpeg and voice too; before merging
 node test/run.mjs e2e test/failures.test.mjs     # one file, end-to-end
+node test/run.mjs e2e test/make.test.mjs         # aft make on the fixture app: scripted agent (AFT_FAKE_AGENT), fixes (AFT_FAKE_FIX), recorded Jira (AFT_JIRA_FIXTURES)
+AFT_BENCH=1 node --test test/bench/make.bench.mjs  # the autopilot benchmark (opt in; not run by either tier)
 ```
 
 Tests that start the real CLI, a browser, ffmpeg or a voice are marked end-to-end with `e2e()` from `test/tier.mjs`

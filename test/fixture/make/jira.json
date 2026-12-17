@@ -1,0 +1,13 @@
+{
+  "GET /rest/api/3/issue/FIX-1?expand=names,renderedFields": { "status": 200, "body": {
+    "key": "FIX-1", "names": { "summary": "Summary", "description": "Description" },
+    "fields": { "summary": "Save a name", "project": { "key": "FIX" }, "attachment": [],
+      "description": { "type": "doc", "version": 1, "content": [
+        { "type": "paragraph", "content": [ { "type": "text", "text": "People type a name and save it, and the page confirms it." } ] },
+        { "type": "paragraph", "content": [ { "type": "text", "text": "Acceptance criteria:" } ] },
+        { "type": "bulletList", "content": [
+          { "type": "listItem", "content": [ { "type": "paragraph", "content": [ { "type": "text", "text": "A saved name is confirmed on the page." } ] } ] } ] } ] } } } },
+  "GET /rest/api/3/issue/FIX-1/remotelink": { "status": 200, "body": [] },
+  "POST /rest/api/3/issue/FIX-1/attachments": { "status": 200, "body": [ { "id": "10001", "filename": "video.mp4" } ] },
+  "POST /rest/api/3/issue/FIX-1/comment": { "status": 201, "body": { "id": "20001" } }
+}
