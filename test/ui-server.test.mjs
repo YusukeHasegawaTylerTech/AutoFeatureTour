@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { e2e } from './tier.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const write = (file, v) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof v === 'string' ? v : JSON.stringify(v, null, 2)); };
@@ -175,5 +176,78 @@ describe('ui server', () => {
     assert.deepEqual([s.state, s.alive, s.run, s.runStatus, s.tourFile, s.reached], ['staged', true, RUN, 'failed', 'platforms/demo/tours/a.tour.json', 'stopped after scene 1']);
     assert.doesNotMatch(JSON.stringify(r.json), /tok-very-secret|54321/);
     fs.rmSync(path.join(root, '.sessions'), { recursive: true, force: true });
+  });
+});
+
+// ---- audiences and the speaker (ui/public/speaker.js, GET /api/audiences, POST /api/voices/try) ----
+// /api/audiences and the voice sample need src/audiences.mjs and `aft voices --try --audience` (the audience-core and
+// CLI parts of the audiences workstream): skipped where they aren't there yet.
+const HAS_AUDIENCES = fs.existsSync(path.join(repo, 'src', 'audiences.mjs'));
+const needsAudiences = HAS_AUDIENCES ? {} : { skip: 'needs src/audiences.mjs' };
+
+describe('ui server: audiences and voices', () => {
+  before(() => {
+    const pd = path.join(root, 'platforms', 'aud');
+    write(path.join(pd, 'platform.json'), { audiences: { partners: { label: 'Partners', tone: 'what partners resell' }, sales: { rate: 2 } } });
+    write(path.join(pd, 'environments.json'), { default: 'local', local: { baseUrl: 'http://localhost:1/' } });
+    write(path.join(pd, 'tours', 'v.tour.json'), { name: 'v', platform: 'aud', scenes: [
+      { title: 'One', narration: 'Hello', narrations: { sales: 'Hello, buyers', partners: { text: 'Hello, partners', generated: true } }, steps: [] },
+      { title: 'Two', narration: 'More', steps: [] },
+      { title: 'Three', narration: 'End', narrations: { sales: { text: 'Buy it', generated: true, basedOn: 'abcd1234' } }, steps: [] }] });
+  });
+
+  test('GET /api/audiences without a path lists the built-ins', needsAudiences, async () => {
+    const r = await req('/api/audiences');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.audiences.map(a => a.name), ['marketing', 'sales', 'engineering', 'training', 'support', 'exec']);
+    assert.deepEqual(r.json.variants, {});
+  });
+
+  test("GET /api/audiences for a platform tour: its platform's custom audience, and the scenes with narration for each", needsAudiences, async () => {
+    const r = await req('/api/audiences?path=platforms/aud/tours/v.tour.json');
+    assert.equal(r.status, 200);
+    const names = r.json.audiences.map(a => a.name);
+    assert.deepEqual(names.slice(0, 6), ['marketing', 'sales', 'engineering', 'training', 'support', 'exec']);
+    const partners = r.json.audiences.find(a => a.name === 'partners');
+    assert.equal(partners.label, 'Partners');
+    assert.equal(r.json.audiences.find(a => a.name === 'sales').rate, 2, 'the platform refines a built-in');
+    assert.deepEqual(r.json.variants, { sales: { scenes: [1, 3], generated: [3] }, partners: { scenes: [1], generated: [1] } });
+    assert.equal((await req('/api/audiences?path=.env')).status, 403);
+  });
+
+  test('POST /api/jobs takes retell (and audiences), and still refuses unknown commands', async () => {
+    assert.equal((await req('/api/jobs', { method: 'POST', body: { args: ['make', 'X-1'] } })).status, 400);
+    assert.equal((await req('/api/jobs', { method: 'POST', body: { args: ['ui'] } })).status, 400);
+    const job = await req('/api/jobs', { method: 'POST', body: { args: ['retell', 'platforms/aud/tours/v.tour.json', '--accept', '--audience', 'sales', '--scenes', '99'] } });
+    assert.equal(job.status, 200);
+    for (let i = 0; i < 100 && !(await req(`/api/jobs/${job.json.id}`)).json.done; i++) await new Promise(r => setTimeout(r, 100));
+  });
+
+  test('POST /api/voices/try refuses bad input', async () => {
+    for (const body of [{ voice: 'x'.repeat(121) }, { voice: '--speech' }, { rate: 11 }, { rate: -11 }, { rate: 1.5 }, { rate: 'fast' },
+      { speech: 'espeak' }, { audience: 'Sales' }, { audience: '1x' }, { audience: 'a b' }, { text: 'x'.repeat(301) }, { text: 5 }])
+      assert.equal((await req('/api/voices/try', { method: 'POST', body })).status, 400, JSON.stringify(body).slice(0, 60));
+  });
+
+  test('POST /api/voices/try answers a wav (silent speech)', { ...e2e({ timeout: 120000 }), ...(HAS_AUDIENCES ? {} : needsAudiences) }, async () => {
+    const r = await req('/api/voices/try', { method: 'POST', body: { speech: 'silent', audience: 'sales' }, raw: true });
+    assert.equal(r.status, 200, await r.clone().text());
+    assert.equal(r.headers.get('content-type'), 'audio/wav');
+    const bytes = Buffer.from(await r.arrayBuffer());
+    assert.equal(bytes.subarray(0, 4).toString('latin1'), 'RIFF');
+  });
+});
+
+describe('ui speaker component', () => {
+  test('speakerArgs: --voice, --rate, --speech when set; nothing for an empty state', async () => {
+    const { speakerArgs, normalizeState, speakerKey } = await import('../ui/public/speaker.js');
+    assert.deepEqual(speakerArgs({ voice: 'Zira', rate: 2, speech: 'silent' }), ['--voice', 'Zira', '--rate', '2', '--speech', 'silent']);
+    assert.deepEqual(speakerArgs({}), []);
+    assert.deepEqual(speakerArgs(), []);
+    assert.deepEqual(speakerArgs({ voice: '', rate: null, speech: '', audiences: ['sales'] }), [], 'the audience is not a speaker argument');
+    assert.deepEqual(speakerArgs({ rate: 0 }), ['--rate', '0']);
+    assert.deepEqual(normalizeState({ audiences: ['sales', 'default', 'Bad', 'sales'], rate: 14, speech: 'x' }), { audiences: ['sales'], voice: '', rate: 10, speech: '' });
+    assert.equal(speakerKey(null), 'aft.speaker:*');
+    assert.equal(speakerKey('platforms/a/tours/x.tour.json'), 'aft.speaker:platforms/a/tours/x.tour.json');
   });
 });

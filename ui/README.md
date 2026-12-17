@@ -63,7 +63,22 @@ then opens the UI in an Edge/Chrome app window. A server started that way (`--ex
   an **Artifacts** board lists what the run pinned: role, fields with secrets as ●●●, "created in scene 2, step 4"
   linking to that step, a cropped still, cleanup status) and the video with captions, or the failure: summary, first
   cause, steps with "did you mean", `report.md`, the ARIA tree at the failure, every file. Re-validate / re-run / replay headed.
-- **Tours**: validate, render or run any platform tour, per environment, with silent speech if wanted.
+- **Who is it for? and the voice** (`ui/public/speaker.js`, under CHECK IT / MAKE VIDEO on a script's page): a chip row
+  Default · Marketing · Sales · Engineering · Training · Support · Exec · the platform's and the tour's own audiences
+  (`GET /api/audiences?path=<tour>`); several can be picked, and MAKE VIDEO then starts one job per audience
+  (`aft run <tour> --audience <name>`, one status line each; CHECK IT the same with `validate`); none (Default) is
+  today's single run. A Voice picker (`/api/voices`, Piper's list with speech piper) with ▶, which plays a short sample
+  (`POST /api/voices/try { voice, audience, rate, speech, text }` runs `aft voices --try … --no-play --json` and answers
+  the wav), a rate slider (-10 to 10, "script's rate" to leave it to the script) and the speech provider. Remembered per
+  script in this browser (`localStorage` `aft.speaker:<path>`). With one audience picked, the ♻ reuse plan is that
+  audience's (`/api/reuse?…&audience=<name>`).
+- **Narration per audience** (the editor): each scene's narration box has tabs Default | each audience that has a
+  variant or is picked | + add. Typing in an audience's tab writes `scene.narrations.<name>` as plain text (reviewed);
+  emptied, the scene says the default again. Text the AI wrote and nobody reviewed has a ✱ and ✔ ACCEPT (it becomes
+  plain text). ✨ WRITE WITH AI runs `aft retell <tour> --audience <name> --llm claude --scenes <n>` on the saved script
+  and reads it again. The timing line under the box is for the tab shown.
+- **Tours**: validate, render or run any platform tour, per environment; the same speaker controls (one audience at a
+  time, `tourPath` `*`).
 - **Platforms**: each environment shown as shared or own, and whether it can be reset (↺ reset environment: `aft reset`); 🧹 CLEAN UP (`aft cleanup --platform`) with the runs that left test data behind; `platform init`; per platform every definition file (platform, environments, login, tours,
   fragments, fixtures, mocks, and support files) to open, create from a schema-valid template and edit; `platform check`,
   `doctor --platform`, `login` (fresh / manual), `discover` per environment and role; the `{env:…}` credentials its files
