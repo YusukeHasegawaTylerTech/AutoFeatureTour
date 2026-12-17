@@ -14,3 +14,6 @@ models/
 platforms/
 # Old scratch tours: aft scratch now keeps them in out/scratch/ (and moves these there the first time).
 scratch/
+
+# The MCP server's tokens (hashed), link secret and audit log (src/mcp-http.mjs)
+.mcp-server/

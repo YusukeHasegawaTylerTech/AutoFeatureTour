@@ -55,6 +55,10 @@
 //                                                    wait for it (no id: the running one, else the last) and print its
 //                                                    result, same exit code; AFT_CALL_TIMEOUT=<s> caps a call's wait
 //   aft ui       [--port 4777] [--no-open] [--root <checkout>]   the local web UI (ui/server.mjs; Ctrl+C stops it)
+//   aft mcp      [--http [--host 127.0.0.1] [--port 4778] [--public-url <url>] [--tls-cert f --tls-key f] [--allow-code]]
+//                                                    an MCP server (src/mcp.mjs): these commands as tools for an agent; stdio, or
+//                                                    Streamable HTTP for a team (bearer tokens, signed file links, audit log)
+//   aft mcp      token add <user> | list | revoke <user>   the HTTP server's tokens (.mcp-server/tokens.json, hashed)
 //   aft findings <run folder> [--from <doc.md>]       (re)write <run>/findings/: the spike summary (findings.md, findings.json aft-findings/1)
 //   aft voices   [--try <name>] [--speech piper]     the installed narrators (tour "voice", a scene's "voice", --voice; short names work)
 //   aft voices   --install-piper [<voice>,…]         set up Piper (free local neural voices) in models/piper: a Python venv
@@ -341,7 +345,9 @@ function startRun(name, args, command) {
   const base = path.join(path.resolve(process.env.AFT_OUT_DIR ?? path.join(toolRoot, 'out')), safeName(name));
   const dir = args.out ? newRunDir(path.resolve(args.out), { explicit: true }) : newRunDir(base);
   const info = { name: safeName(name), command, args: Object.fromEntries(Object.entries(args).filter(([k]) => k !== '_')), input: args._.slice(1),
-    dir, pid: process.pid, proc: (startHeartbeat(), procToken), startedAt: new Date().toISOString(), status: 'running' };
+    dir, pid: process.pid, proc: (startHeartbeat(), procToken), startedAt: new Date().toISOString(), status: 'running',
+    // Started through the MCP server (src/mcp.mjs): who asked for it.
+    ...(process.env.AFT_MCP_USER ? { requestedBy: process.env.AFT_MCP_USER } : {}) };
   fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(info, null, 2));
   snapshotRunNotes(dir, args);
   log(`run folder: ${dir}`);
@@ -1239,6 +1245,12 @@ const commands = {
     const code = await new Promise(ok => child.on('close', (c, sig) => ok(sig ? 0 : c)));
     if (code && !stopping && code !== 130 && code !== 143) throw new UsageError(`the UI server exited with code ${code}`);
     return null;
+  },
+
+  /** The MCP server (src/mcp.mjs): stdio, or --http for a team; runs until stopped. `aft mcp token …` manages its tokens. */
+  async mcp(args) {
+    const { main: mcpMain } = await import('./mcp.mjs');
+    return mcpMain(args);
   },
 
   async doctor(args) {
