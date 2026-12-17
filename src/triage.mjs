@@ -136,10 +136,14 @@ function fixtureLines(report, esc) {
   ];
 }
 
+/** Who the video was made for (--audience; src/audiences.mjs): { name, label }, or null. */
+export const audienceOf = def => (def?.audience && def.audience.name !== 'default' ? { name: def.audience.name, label: def.audience.label ?? def.audience.name } : null);
+
 function markdown(report, entry, causes) {
   const esc = s => String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
   return [
     `# ${report.story ? `${report.story} · ` : ''}${report.tour}: ${report.result}`, '',
+    ...(report.audience ? [`Audience: ${esc(report.audience.label)}`, ''] : []),
     ...lead(report, entry, causes), '',
     ...reviewLines(report, esc),
     ...(entry ? ['## Failing step', '',
@@ -215,7 +219,7 @@ export async function finalize({ outDir, def = {}, steps = [], tour = null, erro
   const entry = error?.entry ?? null;
   const causes = causesFor(entry, tour);
   const report = {
-    schema: SCHEMA_REPORT, tour: def.name ?? null, story: def.story?.id ?? null, class: cls, exitCode: CLASSES[cls].exit,
+    schema: SCHEMA_REPORT, tour: def.name ?? null, story: def.story?.id ?? null, audience: audienceOf(def), class: cls, exitCode: CLASSES[cls].exit,
     result: cls === 'ok' ? 'PASSED' : `FAILED (${CLASSES[cls].label})`, error: error ? String(error.message ?? error).split('\n')[0] : null,
     complete, seconds: Math.round(ms / 100) / 10, finishedAt: new Date().toISOString(),
     failing: entry, firstCause: workaroundCause(entry, tour) ?? causes.atStep[0] ?? (cls === 'app' ? causes.before[0] ?? null : null),
@@ -232,6 +236,7 @@ export async function finalize({ outDir, def = {}, steps = [], tour = null, erro
   // Evidence per criterion, findings and the story's decisions about them (src/review.mjs).
   // An explainer (slides, no acceptance criteria to show) has nothing for a review to weigh.
   report.review = def.raw?.style === 'explainer' ? null : reviewOf({ raw: def.raw, steps, criteria: report.criteria, firings: report.workarounds, mocks: report.mocks, passed: cls === 'ok', complete, fixtures, artifacts });
+  if (report.review && report.audience) report.review.audience = report.audience.name;
   const sec = secretValues(secrets);
   write(path.join(outDir, 'report.json'), report, sec);
   write(path.join(outDir, 'report.md'), markdown({ ...report, bundle: null }, entry, causes), sec);
@@ -282,7 +287,7 @@ export async function finalize({ outDir, def = {}, steps = [], tour = null, erro
 /** A cheap progress snapshot after each scene, so a crash still leaves an up-to-date report.json. */
 export function progress(outDir, def, steps, secrets = []) {
   try {
-    write(path.join(outDir, 'report.json'), { schema: SCHEMA_REPORT, tour: def.name ?? null, story: def.story?.id ?? null, class: null, result: 'RUNNING',
+    write(path.join(outDir, 'report.json'), { schema: SCHEMA_REPORT, tour: def.name ?? null, story: def.story?.id ?? null, audience: audienceOf(def), class: null, result: 'RUNNING',
       complete: false, criteria: criteriaOf(def, steps), steps }, secretValues(secrets));
   } catch { /* best effort */ }
 }

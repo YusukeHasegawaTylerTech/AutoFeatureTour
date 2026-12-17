@@ -62,6 +62,8 @@ aft run      my.tour.json --from-stage                          # record from sc
 aft run      my.tour.json --reuse                               # footage of unchanged browser scenes from the last run (see Reusing footage)
 aft run      my.tour.json --speech silent                        # headless/CI: silent audio, captions carry the narration
 aft run      my.tour.json --voice zira --rate 1                  # another narrator for this run; aft voices lists them
+aft run      my.tour.json --audience sales,engineering           # one video per audience (see Audiences and speakers)
+aft retell   my.tour.json --audience sales --llm claude          # write the sales narration into the tour, for review
 aft run      my.tour.json --captions burn --highlight            # captions drawn into the video, the spoken word highlighted (see Captions)
 aft run      my.tour.json --timeline                            # a thin bar of machine time vs video time along the top (see Timeline)
 aft all      --story story.md --platform todomvc --llm claude                # story → script → dry run → video
@@ -85,9 +87,9 @@ it again wherever the original was). On failure: `screens/failure.png`,
 `trace-failed.zip`, `recording-failed.webm`. `out/<name>/latest.json` points at the newest successful run.
 
 **Voices:** `aft voices` lists the installed narrators (Windows SAPI; Settings > Time & language > Speech adds more).
-Which one speaks a scene, first match wins: the scene's `"voice"`, `--voice`, the tour's `"voice"`, the platform's
-`"voice"`, the system default. Speaking rate (`-10` slow to `10` fast) follows the same order with `"rate"` /
-`--rate`. Short names work (`"Zira"`, `"david"`; `aft voices --try zira` shows the match); a name that matches no
+Which one speaks a scene, first match wins: the scene's `"voice"`, `--voice`, the audience's `"voice"` (see
+Audiences and speakers), the tour's `"voice"`, the platform's `"voice"`, the system default. Speaking rate (`-10` slow
+to `10` fast) follows the same order with `"rate"` / `--rate`. A voice written `"@customer"` is a voice role (below). Short names work (`"Zira"`, `"david"`; `aft voices --try zira` shows the match); a name that matches no
 installed voice, or several, stops the run before anything is spoken, listing the installed ones. A per-scene voice
 gives a second narrator (a dialogue, a quoted user). The UI's Tours page has voice and rate pickers for a run.
 
@@ -167,6 +169,68 @@ video exists. Not with `--from-stage`, `--from-step` or `--until-step`. Put `--r
 
 **Git Bash:** it rewrites arguments that start with `/` (`--url "#/case/1"`, a try-step's JSON) into Windows paths
 (`C:/Program Files/Git/case/1`). aft refuses such arguments; `export MSYS_NO_PATHCONV=1`, or use PowerShell.
+
+### Audiences and speakers
+
+An **audience** is a named preset for who a video is for (`src/audiences.mjs`): the tone of the narration, a voice and
+rate, which scenes to show, the captions and a length limit. The same tour makes a sales video and an engineering
+video; the steps and checks never change between them.
+
+| audience | tone (for the narration) | voice / rate | scenes | captions, length |
+|---|---|---|---|---|
+| `marketing` | benefit-led and upbeat; no internals, ids or test talk | rate 0 | skips `"style": "verification"` | `bold`, 90 s |
+| `sales` | benefits and outcomes, in the customer's words | rate 1 | skips verification | `bold`, 90 s |
+| `engineering` | precise: what changed, which screens, edge cases, the checks | rate 0 | all, plus a "Checks that ran" slide | as the tour's |
+| `training` | second person, step by step, slower | rate -1 | all | the spoken word highlighted |
+| `support` | calm and practical: how to do it, what to check when it fails | rate 0 | all | as the tour's |
+| `exec` | brief: the outcome, why it matters, each criterion's status | rate 1 | skips verification | 60 s |
+
+Built-ins never name a voice (installed voices differ per machine). **Custom or refined:** `"audiences"` in
+platform.json or a tour, merged key by key (built-in < platform < tour; `captions` and `voices` key by key too); a
+new name is a custom audience, `"default"` is reserved (no audience):
+
+```json
+"audiences": {
+  "sales":    { "voice": "Jenny", "maxSeconds": 75, "captions": { "highlight": "box" } },
+  "partners": { "label": "Partners", "tone": "friendly and short; what resellers can offer", "rate": 1 }
+}
+```
+
+Keys: `label`, `description`, `tone`, `voice`, `rate`, `voices`, `captions` (the same keys as `video.captions`),
+`maxSeconds`, `showChecks`, `skipStyles`, `sample`. `look` (`plain` | `polished`), `intro`, `outro` and `bookends`
+(slide template names) are carried as data for the video look and the slide templates; the engine doesn't use them yet.
+
+- **Narration per audience**, written ahead of time and reviewable (rendering never asks an LLM): a scene keeps
+  `"narration"` (the default) and may carry `"narrations": { "sales": "…", "engineering": "…" }`. A variant written
+  by a model is `{ "text", "generated": true, "basedOn": "<hash of the default>" }` until a person edits it into a
+  plain string or accepts it. A run warns about scenes with no variant (the default is used), generated variants not
+  yet reviewed, and variants written for an older default narration.
+- **`aft retell <tour> --audience sales[,exec] --llm claude [--scenes 2,3] [--force]`** writes the variants into the
+  tour file in place (`src/retell.mjs`): Claude gets the story, each scene's steps and checks and the audience's
+  tone, and only `scenes[*].narrations` changes. A reviewed (string) variant is kept unless `--force`. `aft retell
+  <tour> --audience sales --accept [--scenes …]` marks generated ones reviewed (no LLM). `aft generate` / `aft all`
+  with `--audience` and `--llm claude` retell the generated tour too; without `--llm` the default narration is used.
+- **Scenes per audience:** `"audiences": ["engineering"]` on a scene shows it only to those; `"skipFor": ["sales"]`
+  hides it from them; an audience's `skipStyles` hides scenes of that `"style"` (`"verification"`: a detail scene)
+  unless the scene's `audiences` names it. A hidden scene still runs and is checked, off camera (a slide is left out).
+  `showChecks` (engineering) ends the video with a "Checks that ran" slide listing every `verify`.
+- **Length:** with `maxSeconds`, `validate` warns when the narration would make the video longer, and `run` warns
+  (in report.json `warnings` too) when the video it made is.
+- **Voice order:** the scene's `"voice"` → `--voice` → the audience's → the tour's → the platform's → the system's
+  (rate the same way). **Voice roles:** `"voices": { "narrator": "Jenny", "customer": "Guy" }` in platform.json or a
+  tour, an audience's `voices`, or `--voice-for narrator=Jenny,customer=Guy` (later ones win); a scene with `"voice":
+  "@customer"` uses that role, and a role no one defines stops the run before anything is spoken.
+- **Several at once:** `aft run <tour> --audience sales,engineering,exec` makes one run folder and video per audience,
+  in turn, each even when an earlier one failed: `out/<name>-sales/<run>/tour_<name>-sales-<run>.mp4` (`--out <dir>`:
+  `<dir>/sales/`). `--json` data is `{ audiences: [{ audience, runDir, ok, exitCode, class, video, seconds, error }] }`,
+  the exit code the first failure's. Each audience after the first takes the footage of unchanged browser scenes from
+  the earlier ones (as `--reuse` does: scenes with the same steps and narration as spoken), unless `--reuse`,
+  `--from-stage`, `--from-step` or `--until-step` is given. `validate` and `render` take `--audience` the same way.
+  report.json has `audience: { name, label }` (and `review.audience`), report.md an `Audience: Sales` line.
+- **`aft audiences [--platform p] [<tour>]`** lists the built-in and custom audiences (with their source:
+  builtin, platform, tour or a mix). **`aft voices --try [<voice>] --audience sales [--rate n] [--say "…"]
+  [--no-play]`** speaks the audience's sample line (or `--say`) in that voice and rate into `out/voices/<run>/sample.wav`,
+  played on Windows unless `--no-play` or `--json`.
 
 ## When a run fails
 
@@ -1048,7 +1112,7 @@ try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mj
 `plan.mjs` heuristic and Claude planners, stories · `converse.mjs` generate as a conversation · `capture.mjs` recording by hand ·
 `narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
 `doctor.mjs` checks · `leases.mjs` leases between aft processes (heartbeats, run slots) · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
-decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
+decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `audiences.mjs` audiences (built-ins, merging, narration and scene choice, the checks slide) · `retell.mjs` `aft retell`: narration per audience · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
 hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results · `mcp.mjs` the MCP server: tools, jobs, policy, stdio · `mcp-http.mjs` its HTTP transport, tokens, signed links, audit. Tests: see "Tests" below.
 
 ## Tests
@@ -1063,6 +1127,10 @@ Tests that start the real CLI, a browser, ffmpeg or a voice are marked end-to-en
 (`describe('…', e2e({ concurrency: 3 }), …)`, `test('…', e2e(), …)`); `npm test` skips them. A new test that runs a
 tour, a session or a stage gets `e2e()`; a test of a function stays in the unit tier. Running a file directly
 (`node --test test/x.test.mjs`) runs both tiers.
+
+`AFT_CLAUDE_STUB=<file.mjs>` (tests only) runs that Node script instead of the `claude` CLI wherever `--llm claude` would
+call it: it reads the prompt's input on stdin and prints Claude's JSON answer (`test/stubs/claude-retell.mjs` answers
+`aft retell`), so the retell path is tested without Claude.
 
 `test/run.mjs` keeps the e2e tier from taking over the machine: every test process, and the browsers and encoders it
 starts, runs at below-normal priority; at most `AFT_TEST_FILES` files (default 2) and `AFT_TEST_RUNS` tests per file
