@@ -13,7 +13,7 @@
 //
 // Policy (stdio: the person's own machine; http: a team server):
 //   paths      http: every path is inside the checkout, never .env, auth/, .sessions/, .locks/, .mcp-server/, .git/
-//   writes     tours (platforms/<p>/tours/, out/scratch/), platform notes and story files; http without --allow-code:
+//   writes     tours (platforms/<p>/tours/, out/scratch/; aft_retell too), platform notes and story files; http without --allow-code:
 //              no .mjs, no platform definition files, and a tour may not carry hooks, launch commands or code steps
 //   production an environment named prod / production / live is refused by every tool that drives the app
 //   sessions   http: named after the user (<user>-<platform>-<env>-<role>), so two people never share a page
@@ -303,6 +303,17 @@ const flag = (argv, name, v) => {
   return argv;
 };
 const appFlags = (argv, a) => { flag(argv, 'platform', a.platform); flag(argv, 'target', a.target); flag(argv, 'role', a.role); flag(argv, 'base-url', a.baseUrl); return argv; };
+/** audience: 'sales', 'sales,engineering' or a list → the --audience value. */
+export const audienceArg = v => (Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean).join(',') : (typeof v === 'string' ? v.trim() : undefined)) || undefined;
+/** voiceFor: 'customer=Guy,narrator=Jenny' or { customer: 'Guy' } → the --voice-for value. */
+export const voiceForArg = v => (v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.entries(v).filter(([, x]) => x != null && x !== '').map(([k, x]) => `${k}=${x}`).join(',')
+  : (typeof v === 'string' ? v.trim() : undefined)) || undefined;
+/** scenes: '2,3' or [2, 3] → the --scenes value. */
+const scenesArg = v => (Array.isArray(v) ? v.join(',') : (v == null ? undefined : String(v))) || undefined;
+const speakerFlags = (argv, a) => { flag(argv, 'audience', audienceArg(a.audience)); flag(argv, 'voice-for', voiceForArg(a.voiceFor)); return argv; };
+const audienceProp = S.any('Who the video is for: an audience name ("sales") or several ("sales,engineering", or a list), one video each; aft_list kind=audiences lists them');
+const voiceForProp = S.any('Voices for named roles that scenes use as "voice": "@role": { "customer": "Guy" } or "narrator=Jenny,customer=Guy"');
 const clampWait = (w, d) => Math.min(600, Math.max(0, Number.isFinite(Number(w)) ? Number(w) : d));
 
 /** Runs a CLI command as a job and answers with its result, or its id once `wait` runs out. */
@@ -388,6 +399,7 @@ function guideSections(root) {
 export const INSTRUCTIONS = `AutoFeatureTour (aft) makes narrated feature-tour videos of web apps, and checks them like tests.
 Writing or fixing a tour: aft_session start → aft_snapshot (the ARIA tree has the names steps can target) → aft_locate / aft_try_step until the steps work → aft_write the tour → aft_validate (a dry run of every step) → aft_run (the video). Long commands return a job id after "wait" seconds: aft_job waits again.
 On failure read the result's failing / firstCause / files (aft_read, aft_report). SCRIPT (exit 2): the step is wrong, fix it. CRITERION / APP / UNREACHABLE / LOGIN: if the step is right, report the blocker; never weaken a check to match what the app shows.
+Audiences: aft_run / aft_render { audience: "sales,engineering" } make one video each, with the variants aft_retell wrote into the tour (review them; aft_list kind=audiences lists who a video can be for); voiceFor names voices for "@role" scene voices.
 Formats: aft_schema (tour, platform, fragment, fixture …); the guide: aft_help { "section": "Steps" }. Synthetic or test data only: tools refuse production environments, and validate / run / try-step perform real actions.`;
 
 /** The tool table: name → { description, inputSchema, annotations, run(args, ctx) }. */
@@ -418,8 +430,8 @@ export function tools() {
   }, (a, ctx) => cliTool(ctx, flag(['doctor'], 'platform', a.platform), { tool: 'aft_doctor', wait: 120 }), { readOnly: true, idempotent: true });
 
   def('aft_list', 'Lists what is on the server: tours, runs (newest first), platforms, sessions, stages, jobs (this server\'s), leases (what aft processes hold and wait for).', {
-    kind: S.str('What to list', { enum: ['tours', 'runs', 'platforms', 'sessions', 'stages', 'jobs', 'leases'] }),
-    platform: S.str('tours: only this platform\'s'),
+    kind: S.str('What to list', { enum: ['tours', 'runs', 'platforms', 'sessions', 'stages', 'jobs', 'leases', 'audiences'] }),
+    platform: S.str('tours: only this platform\'s; audiences: with this platform\'s own'),
     name: S.str('runs: only runs of this name (out/<name>/: the story id and tour name, e.g. "TODO-202-clear-completed")'),
     limit: S.int('runs, jobs: at most this many (default 20)', { minimum: 1, maximum: 200 }),
   }, async (a, ctx) => {
@@ -427,6 +439,7 @@ export function tools() {
     if (a.kind === 'runs') return { content: [jsonText({ runs: listRuns(ctx, a) })] };
     if (a.kind === 'jobs') return { content: [jsonText({ jobs: ctx.jobs.list().slice(0, a.limit ?? 20).map(j => ({ job: j.id, tool: j.tool, user: j.user, startedAt: j.startedAt,
       status: j.done ? (j.result?.ok ? 'passed' : `failed (${j.result?.class})`) : 'running', runDir: j.runDir ? relOf(ctx.policy, j.runDir) : null })) })] };
+    if (a.kind === 'audiences') return cliTool(ctx, flag(['audiences'], 'platform', a.platform), { tool: 'aft_list', wait: 60 });
     const argv = { platforms: ['platform', 'list'], sessions: ['session', 'status'], stages: ['stage', 'list'], leases: ['leases'] }[a.kind];
     return cliTool(ctx, argv, { tool: 'aft_list', wait: 60 });
   }, { required: ['kind'], readOnly: true, idempotent: true });
@@ -553,6 +566,7 @@ export function tools() {
   def('aft_validate', 'A dry run of a tour in a fresh browser: every step performed, no video; validation.md lists each failing step with the closest names on the page. Or, with schemaOnly, just checks a definition file against its schema.', {
     tour: S.str('A tour file, or any definition file with schemaOnly'), ...appProps,
     schemaOnly: S.bool('Only the schema check (any definition file)'),
+    audience: audienceProp,
     reset: S.bool('Run the environment\'s reset hooks first (local environments only)'),
     freshLogin: S.bool('Sign in again even if a saved login works'),
     wait: waitProp,
@@ -560,12 +574,13 @@ export function tools() {
     const file = tourArg(ctx, a);
     if (!a.schemaOnly) refuseProduction(ctx.policy, { ...a, tour: file });
     const argv = appFlags(['validate', file], a);
-    flag(argv, 'schema-only', a.schemaOnly); flag(argv, 'reset', a.reset); flag(argv, 'fresh-login', a.freshLogin);
+    flag(argv, 'schema-only', a.schemaOnly); flag(argv, 'reset', a.reset); flag(argv, 'fresh-login', a.freshLogin); flag(argv, 'audience', audienceArg(a.audience));
     return cliTool(ctx, argv, { tool: 'aft_validate', wait: a.wait ?? (a.schemaOnly ? 60 : 45) });
   }, { required: ['tour'], openWorld: true });
 
-  def('aft_run', 'Records a tour: the video (mp4, captions), report.json / report.md, and on failure a triage bundle and no video. Long: returns a job id after wait seconds (aft_job).', {
+  def('aft_run', 'Records a tour: the video (mp4, captions), report.json / report.md, and on failure a triage bundle and no video. audience: one video per audience (its narration variants, voice, scenes and look; run folders out/<name>-<audience>/). Long: returns a job id after wait seconds (aft_job).', {
     tour: tourProp, ...appProps,
+    audience: audienceProp, voiceFor: voiceForProp,
     speech: S.str('sapi (Windows voices), piper, or silent (captions carry the narration)', { enum: ['sapi', 'piper', 'silent'] }),
     voice: S.str('A narrator (aft voices lists them; short names work)'), rate: S.int('Speaking rate -10..10', { minimum: -10, maximum: 10 }),
     captions: S.str('file (default), soft, burn or off', { enum: ['file', 'soft', 'burn', 'off'] }),
@@ -582,7 +597,7 @@ export function tools() {
   }, (a, ctx) => {
     const file = tourArg(ctx, a);
     refuseProduction(ctx.policy, { ...a, tour: file });
-    const argv = appFlags(['run', file], a);
+    const argv = speakerFlags(appFlags(['run', file], a), a);
     for (const [k, f] of [['speech', 'speech'], ['voice', 'voice'], ['rate', 'rate'], ['captions', 'captions'], ['captionStyle', 'caption-style'], ['highlight', 'highlight'],
       ['noTrim', 'no-trim'], ['recordAgain', 'record-again'], ['fromScene', 'from-scene'], ['fromStep', 'from-step'], ['untilStep', 'until-step'],
       ['reset', 'reset'], ['freshLogin', 'fresh-login'], ['allowDraft', 'allow-draft']]) flag(argv, f, a[k]);
@@ -595,9 +610,10 @@ export function tools() {
   def('aft_render', 'Narration over slides, clips or title cards, no browser: a preview of a tour, or the video of a deck of slides. slidesOnly: just the slide pictures (slides/index.html), in seconds.', {
     tour: tourProp, slidesOnly: S.bool('Only draw the slides'),
     speech: S.str('sapi, piper or silent', { enum: ['sapi', 'piper', 'silent'] }), voice: S.str('A narrator'), rate: S.int('-10..10', { minimum: -10, maximum: 10 }),
+    audience: audienceProp, voiceFor: voiceForProp,
     wait: waitProp,
   }, (a, ctx) => {
-    const argv = ['render', tourArg(ctx, a)];
+    const argv = speakerFlags(['render', tourArg(ctx, a)], a);
     flag(argv, 'slides-only', a.slidesOnly); flag(argv, 'speech', a.speech); flag(argv, 'voice', a.voice); flag(argv, 'rate', a.rate);
     return cliTool(ctx, argv, { tool: 'aft_render', wait: a.wait ?? (a.slidesOnly ? 120 : 45) });
   }, { required: ['tour'] });
@@ -609,6 +625,7 @@ export function tools() {
     platform: appProps.platform, target: appProps.target, role: appProps.role,
     llm: S.str('claude: let Claude write the script', { enum: ['claude'] }),
     style: S.str('A hint', { enum: ['verification', 'demo', 'training'] }), prompt: S.str('Extra instructions for the planner'),
+    audience: S.any('With llm claude: also write narration variants for these audiences ("sales,engineering" or a list), for review'),
     wait: waitProp,
   }, async (a, ctx) => {
     const argv = ['generate'];
@@ -623,9 +640,32 @@ export function tools() {
     else throw new ToolError('give story, storyFile or from');
     if (a.platform) refuseProduction(ctx.policy, a);
     flag(argv, 'platform', a.platform); flag(argv, 'target', a.target); flag(argv, 'role', a.role);
-    flag(argv, 'llm', a.llm); flag(argv, 'style', a.style); flag(argv, 'prompt', a.prompt);
+    flag(argv, 'llm', a.llm); flag(argv, 'style', a.style); flag(argv, 'prompt', a.prompt); flag(argv, 'audience', audienceArg(a.audience));
     return cliTool(ctx, argv, { tool: 'aft_generate', wait: a.wait });
   }, { openWorld: true });
+
+  def('aft_retell', 'Writes narration variants of a tour for audiences (the server\'s Claude), into the tour file: scenes[].narrations.<audience>, marked "generated" until reviewed. Steps, checks and criteria never change. accept: generated variants become reviewed (no LLM).', {
+    tour: S.str('The tour file to write: platforms/<p>/tours/<name>.tour.json or out/scratch/<deck>/<deck>.tour.json'),
+    audience: S.any('One audience or several ("sales,engineering", or a list)'),
+    scenes: S.any('Only these scenes: "2,3" or [2, 3]'),
+    force: S.bool('Also rewrite variants a person reviewed'),
+    accept: S.bool('Mark the generated variants reviewed instead of writing new ones (no LLM)'),
+    model: S.str('The Claude model'),
+    wait: waitProp,
+  }, (a, ctx) => {
+    const file = tourArg(ctx, a);
+    const audience = audienceArg(a.audience);
+    if (!audience) throw new ToolError('give audience (aft_list kind=audiences lists them)');
+    if (!/\.json$/i.test(file)) throw new ToolError('retell writes a .tour.json file');
+    if (ctx.policy.remote) {
+      const why = writable(ctx.policy, file);
+      if (why) throw new ToolError(`can't write ${a.tour}: ${why}`);
+    }
+    const argv = ['retell', file, '--audience', audience, ...(a.accept ? ['--accept'] : ['--llm', 'claude'])];
+    flag(argv, 'scenes', scenesArg(a.scenes)); flag(argv, 'force', a.force);
+    if (!a.accept) flag(argv, 'model', a.model);
+    return cliTool(ctx, argv, { tool: 'aft_retell', wait: a.wait ?? (a.accept ? 60 : 300) });
+  }, { required: ['tour', 'audience'], openWorld: true });
 
   def('aft_batch', 'Several tours in order (or up to parallel at once), each through a normal run or validate in its own folder; out/batch/<run>/batch.md sums them up.', {
     tours: { type: 'array', items: { type: 'string' }, description: 'Tour files, folders or globs' },
