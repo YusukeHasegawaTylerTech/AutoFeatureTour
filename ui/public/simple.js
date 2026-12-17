@@ -5,6 +5,7 @@ import { filmedScenes, mountMarkers, sceneStarts } from './media.js';
 import { mountLiveStages, mountStage, stageButton } from './stage.js';
 import { conversation } from './converse.js';
 import { leftoverBanner, looksLive, setupBanner } from './setup.js';
+import { mountSpeaker, speakerKey } from './speaker.js';
 
 export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES }) {
   const send = (method, url, data) => api(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
@@ -554,6 +555,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
           ${edit ? `<a class="chunky mid c-purple" href="#/write/${encodeURIComponent(p)}"><span class="icon">✏️</span>EDIT</a>` : ''}
           ${edit ? '<button class="chunky mid c-blue" id="export" title="One file to send to QA or another machine, to import there"><span class="icon">📤</span>EXPORT</button>' : ''}
         </div>
+        <div id="speaker-box"></div>
         <div id="export-msg"></div>
         ${edit && lastVideo ? '<div id="reuse-box"></div>' : ''}
         <div id="timeline-box"></div>
@@ -573,12 +575,15 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
       // each can be set to record again (--record-again), and everything after it is recorded too (the app's state
       // carries over from scene to scene). Slides are always drawn and narrated afresh.
       const reuse = { on: true, force: new Set(), any: false };
+      // 🗣 Who is it for? and the voice (ui/public/speaker.js): one job per audience picked (aft … --audience <name>).
+      let speaker = null;
       const $reuse = $app.querySelector('#reuse-box');
       const LABEL = { reuse: ['ok', '♻ reuse'], record: ['bad', '🎬 record'], after: ['warn', '🎬 record'] };
       const drawReuse = async () => {
         if (!$reuse) return;
         let r;
-        try { r = await api(`/api/reuse?path=${encodeURIComponent(p)}&force=${[...reuse.force].join(',')}`); } catch { $reuse.innerHTML = ''; return; }
+        const one = speaker?.audiences().length === 1 ? `&audience=${encodeURIComponent(speaker.audiences()[0])}` : '';
+        try { r = await api(`/api/reuse?path=${encodeURIComponent(p)}&force=${[...reuse.force].join(',')}${one}`); } catch { $reuse.innerHTML = ''; return; }
         const pv = r.preview;
         reuse.any = !!pv?.scenes?.length;
         if (!pv || pv.slidesOnly || !pv.scenes.length) { $reuse.innerHTML = ''; return; }
@@ -598,7 +603,9 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
           drawReuse();
         }));
       };
-      drawReuse();
+      const speakerReady = mountSpeaker($app.querySelector('#speaker-box'), { tourPath: edit ? p : null, api, onChange: () => drawReuse() })
+        .then(sp => { speaker = sp; return sp; }).catch(() => null);
+      speakerReady.then(() => drawReuse());
       // ⏱ The timeline bar (--timeline, --timeline-include): what the machine spent against what the viewer watches.
       // Remembered in this browser; the tour's own "video.timeline" applies when it's left alone.
       const TL_KEY = 'aft.timeline', TL_PHASES = [['generate', 'writing the script'], ['validate', 'checks'], ['setup', 'setup & cleanup'], ['render', 'voice, slides & video']];
@@ -618,23 +625,41 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
       drawTimeline();
       const timelineArgs = () => (tl.on ? ['--timeline', tl.position, '--timeline-include', ['run', ...tl.include].join(',')] : tl.set ? ['--no-timeline'] : []);
       const reuseArgs = () => (reuse.on && reuse.any ? ['--reuse', ...(reuse.force.size ? ['--record-again', [...reuse.force].sort((a, b) => a - b).join(',')] : [])] : []);
-      let job = null;
+      let job = null, jobs = [];
       const start = async what => {
+        await speakerReady;
         $app.querySelectorAll('[data-do]').forEach(x => (x.disabled = true));
-        $app.querySelector('#verdict').innerHTML = `<div class="verdict wait">⏳ ${what === 'run' ? 'Making the video' : 'Checking every step'}…
-          <small id="last">Starting</small><div class="actions tight"><button class="chunky small c-red" id="stop">■ STOP</button></div></div>`;
-        $app.querySelector('#stop').onclick = () => job?.stop();
-        job = await runJob([what, p, ...(what === 'run' ? [...reuseArgs(), ...timelineArgs()] : [])], {
-          onLine: l => { const s = progress(l, total); const el = $app.querySelector('#last'); if (s && el) el.textContent = s; },
-          onDone: r => {
-            if (r.ok || r.runDir) return render();   // a run folder exists: the page reads its result
-            // nothing ran (the file has a problem, or the tool failed before starting): say so here
-            const f = friendly(r, d.baseUrl);
-            $app.querySelectorAll('[data-do]').forEach(x => (x.disabled = false));
-            $app.querySelector('#verdict').innerHTML = `<div class="verdict bad">✘ ${h(f.title)}<small>${h(f.detail)}</small>
+        // one job per audience picked (none: the script's own narration); each gets its own status line
+        const auds = speaker?.audiences() ?? [];
+        const lines = auds.length ? auds : [null];
+        const label = a => (a ? speaker.label(a) : '');
+        $app.querySelector('#verdict').innerHTML = `<div class="verdict wait">⏳ ${what === 'run' ? (auds.length > 1 ? `Making ${auds.length} videos` : 'Making the video') : 'Checking every step'}…
+          ${lines.map((a, k) => `<small class="job-line" id="last-${k}">${a ? `<b>${h(label(a))}</b> · ` : ''}<span>Starting</span></small>`).join('')}
+          <div class="actions tight"><button class="chunky small c-red" id="stop">■ STOP</button></div></div>`;
+        $app.querySelector('#stop').onclick = () => jobs.forEach(j => j?.stop());
+        const speak = what === 'run' ? (speaker?.args() ?? []) : [];
+        const failed = [];
+        let left = lines.length;
+        const finish = () => {
+          if (--left > 0) return;
+          if (!failed.length) return render();   // every job has a run folder: the page reads the results
+          // nothing ran for some (the file has a problem, or the tool failed before starting): say so here
+          $app.querySelectorAll('[data-do]').forEach(x => (x.disabled = false));
+          $app.querySelector('#verdict').innerHTML = failed.map(({ a, r }) => { const f = friendly(r, d.baseUrl);
+            return `<div class="verdict bad">✘ ${a ? `${h(label(a))}: ` : ''}${h(f.title)}<small>${h(f.detail)}</small>
               ${edit ? `<div class="actions tight"><a class="chunky small c-purple" href="#/write/${encodeURIComponent(p)}">✏️ FIX IT</a></div>` : ''}
-              <details class="raw"><summary>details</summary><pre>${h(f.raw)}</pre></details></div>`;
-          } });
+              <details class="raw"><summary>details</summary><pre>${h(f.raw)}</pre></details></div>`; }).join('')
+            + (failed.length < lines.length ? '<p class="hint">The others ran: see their results below once you reload.</p>' : '');
+        };
+        jobs = await Promise.all(lines.map((a, k) => runJob([what, p, ...(a ? ['--audience', a] : []), ...speak, ...(what === 'run' ? [...reuseArgs(), ...timelineArgs()] : [])], {
+          onLine: l => { const s = progress(l, total); const el = $app.querySelector(`#last-${k} span`); if (s && el) el.textContent = s; },
+          onDone: r => {
+            const el = $app.querySelector(`#last-${k} span`);
+            if (el) el.textContent = r.ok ? '✔ done' : r.runDir ? '✘ finished with a problem' : '✘ did not start';
+            if (!r.ok && !r.runDir) failed.push({ a, r });
+            finish();
+          } }).catch(e => { failed.push({ a, r: { ok: false, error: { message: e.message } } }); finish(); return null; })));
+        job = jobs[0];
       };
       $app.querySelectorAll('[data-do]').forEach(b => (b.onclick = () => start(b.dataset.do)));
       $app.querySelector('#export')?.addEventListener('click', async e => {
@@ -673,7 +698,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
         await saveFile(p, tour);
         start('validate');
       });
-      return () => job?.close();
+      return () => { job?.close(); jobs.forEach(j => j?.close()); };
     },
 
     async write(p) {
@@ -689,6 +714,17 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
         api(`/api/platform?name=${encodeURIComponent(platform)}`).catch(() => ({})), api('/api/runs').catch(() => [])]);
       const data = tourData?.data ?? {};
       const stageOpts = await stageOptions(platform, pd, tour);
+      // Narration per audience (scene.narrations[name]): tabs Default | each audience with a variant or picked | + add.
+      const known = (await api(`/api/audiences?path=${encodeURIComponent(p)}`).catch(() => null))?.audiences ?? [];
+      const picked = (() => { try { return JSON.parse(localStorage.getItem(speakerKey(p)))?.audiences ?? []; } catch { return []; } })();
+      const addedTabs = new Set(picked.filter(a => typeof a === 'string' && a !== 'default'));
+      const narrTab = {};   // scene index → the tab shown ('default' or an audience)
+      let addingTab = null, retellJob = null, retellBusy = null;   // retellBusy: "i:name" while WRITE WITH AI runs
+      const audLabel = n => known.find(a => a.name === n)?.label ?? n.charAt(0).toUpperCase() + n.slice(1);
+      const narrTabs = () => [...new Set([...tour.scenes.flatMap(s => Object.keys(s.narrations ?? {})), ...addedTabs])];
+      const variantOf = (s, n) => { const v = s.narrations?.[n]; return v == null ? null : typeof v === 'string' ? { text: v, generated: false } : { text: v.text ?? '', generated: !!v.generated }; };
+      /** What the voice says in scene i on its visible tab (an audience without its own text says the default). */
+      const visibleNarration = i => { const s = tour.scenes[i], t = narrTab[i] ?? 'default'; return t === 'default' ? s.narration : variantOf(s, t)?.text || s.narration; };
       // ✨ GENERATE as a conversation (ui/public/converse.js); kept in its run folder, so it can be continued later.
       const conv = conversation({ h, api, runJob, platform, tourPath: p, redraw: () => draw(), onUse: made => useScenes(made, true) });
       await conv.load();
@@ -735,7 +771,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
                 <button class="icon-btn" data-local data-clonescene="${i}" title="Copy this scene" aria-label="Copy this scene">⧉</button>
                 <button class="icon-btn del" data-local data-delscene="${i}" title="Delete this scene" aria-label="Delete this scene">🗑</button></span></div>
             ${s.camera === false ? `<div class="offcam-note">🎥 Off camera: these steps run and are checked, but this scene is not in the video and needs no narration.</div>` : `<label class="lbl">Narration</label>
-            <textarea class="narr" rows="3" data-s="${i}" data-f="narration" placeholder="What should the voice say here?">${h(s.narration ?? '')}</textarea>
+            ${narrationBox(s, i)}
             <div class="timing" data-timing="${i}">${timingHtml(i)}</div>`}
             <label class="lbl">Steps</label>
             <div class="steps">${(s.steps ?? []).map((st, j) => stepRow(st, i, j, flagScene === i + 1 && flagStep === j + 1)).join('')
@@ -753,6 +789,25 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
           <p class="hint"><a href="#/edit/${encodeURIComponent(p)}">edit the raw file instead</a></p>`;
         wire();
       };
+      /** Scene i's narration: tabs (Default | audiences… | + add) over the text of the tab shown. */
+      function narrationBox(s, i) {
+        const tabs = narrTabs(), t = tabs.includes(narrTab[i]) ? narrTab[i] : 'default';
+        narrTab[i] = t;
+        const tabBtn = (n, text, extra = '') => `<button type="button" class="narr-tab ${n === t ? 'on' : ''}" data-ntab="${h(n)}" data-s="${i}" aria-pressed="${n === t}"${extra}>${text}</button>`;
+        const others = known.map(a => a.name).filter(n => !tabs.includes(n));
+        const head = `<div class="narr-tabs" role="group" aria-label="Narration for">${tabBtn('default', 'Default')}
+          ${tabs.map(n => { const v = variantOf(s, n); return tabBtn(n, `${h(audLabel(n))}${v?.generated ? ' <span class="gen-mark" title="Written by the AI, not reviewed yet">✱</span>' : ''}`,
+            v ? '' : ` title="No ${h(audLabel(n))} narration yet: the default is said"`); }).join('')}
+          ${addingTab === i ? `<select class="narr-add" data-naddsel="${i}"><option value="">audience…</option>${others.map(n => `<option value="${h(n)}">${h(audLabel(n))}</option>`).join('')}</select>`
+            : `<button type="button" class="narr-tab add" data-nadd="${i}" title="Narration for another audience">+ add</button>`}</div>`;
+        if (t === 'default') return `${head}<textarea class="narr" rows="3" data-s="${i}" data-f="narration" placeholder="What should the voice say here?">${h(s.narration ?? '')}</textarea>`;
+        const v = variantOf(s, t), busy = retellBusy === `${i}:${t}`;
+        return `${head}<textarea class="narr" rows="3" data-s="${i}" data-narr="${h(t)}" placeholder="What the voice says for ${h(audLabel(t))}. Empty: the default narration.">${h(v?.text ?? '')}</textarea>
+          <div class="narr-tools">${v?.generated ? `<span class="gen-note"><span class="gen-mark">✱</span> <span class="hint">Written by the AI: read it, then edit or accept it.</span>
+              <button type="button" class="chunky small c-green" data-naccept="${i}">✔ ACCEPT</button></span>` : ''}
+            <button type="button" class="chunky small c-purple" data-nretell="${i}" ${retellBusy ? 'disabled' : ''} title="Claude rewrites this scene's narration for ${h(audLabel(t))} (aft retell); the steps and checks stay as they are">${busy ? '⏳ WRITING…' : '✨ WRITE WITH AI'}</button>
+            <span class="hint" data-nmsg="${i}"></span></div>`;
+      }
       /** {artifact.<name>.<field>} references available at scene i, step j: pins earlier in the script (and role forms). */
       const artifactRefs = (i, j) => {
         const refs = [];
@@ -767,7 +822,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
       };
       /** "🗣 about 9 s spoken · 👣 about 12 s of steps", with a warning when the steps outlast the voice. */
       function timingHtml(i) {
-        const s = tour.scenes[i], t = sceneTiming(s), r = x => Math.round(x);
+        const s = tour.scenes[i], t = sceneTiming({ ...s, narration: visibleNarration(i) }), r = x => Math.round(x);
         if (!t.spoken && !t.steps) return '';
         const filmed = filmedLength[i + 1];
         const over = t.spoken && t.steps > t.spoken + 1;
@@ -930,7 +985,27 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
       function wire() {
         const $$ = s => $app.querySelectorAll(s);
         const retime = i => { const el = $app.querySelector(`[data-timing="${i}"]`); if (el) el.innerHTML = timingHtml(Number(i)); };
-        $$('[data-f]').forEach(el => (el.oninput = () => { tour.scenes[el.dataset.s][el.dataset.f] = el.value; dirty = true; if (el.dataset.f === 'narration') retime(el.dataset.s); }));
+        $('[data-f]').forEach(el => (el.oninput = () => { tour.scenes[el.dataset.s][el.dataset.f] = el.value; dirty = true; if (el.dataset.f === 'narration') retime(el.dataset.s); }));
+        // a variant tab: a plain string (reviewed: a person wrote it); emptied, the scene says the default again
+        $('[data-narr]').forEach(el => (el.oninput = () => {
+          const s = tour.scenes[el.dataset.s], n = el.dataset.narr;
+          if (el.value.trim()) (s.narrations ??= {})[n] = el.value;
+          else if (s.narrations) { Reflect.deleteProperty(s.narrations, n); if (!Object.keys(s.narrations).length) Reflect.deleteProperty(s, 'narrations'); }
+          dirty = true; retime(el.dataset.s);
+          $app.querySelector(`.narr-tab[data-s="${el.dataset.s}"][data-ntab="${CSS.escape(n)}"] .gen-mark`)?.remove();
+          el.parentElement.querySelector('.gen-note')?.remove();
+        }));
+        $('[data-ntab]').forEach(b => (b.onclick = () => { narrTab[b.dataset.s] = b.dataset.ntab; draw(); $app.querySelector(`textarea.narr[data-s="${b.dataset.s}"]`)?.focus(); }));
+        $('[data-nadd]').forEach(b => (b.onclick = () => { addingTab = Number(b.dataset.nadd); draw(); $app.querySelector('.narr-add')?.focus(); }));
+        $('[data-naddsel]').forEach(sel => (sel.onchange = () => {
+          if (sel.value) { addedTabs.add(sel.value); narrTab[sel.dataset.naddsel] = sel.value; }
+          addingTab = null; draw();
+        }));
+        $('[data-naccept]').forEach(b => (b.onclick = () => {
+          const i = Number(b.dataset.naccept), s = tour.scenes[i], n = narrTab[i], v = variantOf(s, n);
+          if (v) { s.narrations[n] = v.text; dirty = true; draw(); }
+        }));
+        $('[data-nretell]').forEach(b => (b.onclick = () => retellScene(Number(b.dataset.nretell), narrTab[b.dataset.nretell])));
         $$('.step-in').forEach(el => (el.oninput = () => {
           const st = tour.scenes[el.dataset.s].steps[el.dataset.j];
           setF(st, el.dataset.k, el.type === 'number' ? Number(el.value) : el.value); dirty = true;
@@ -1043,6 +1118,24 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
         mountStage($app, $app.querySelector('#stage-box'), { ...stageOpts, source: p, tourFile: p,
           warn: () => (dirty ? 'You have unsaved changes: the saved script is used. SAVE first to include them.' : '') });
       }
+      /** ✨ WRITE WITH AI on a variant tab: aft retell for this scene and audience, then the saved tour is read again. */
+      async function retellScene(i, name) {
+        const msg = () => $app.querySelector(`[data-nmsg="${i}"]`);
+        if (dirty) { if (msg()) msg().textContent = 'SAVE first: the AI writes into the saved script.'; return; }
+        retellBusy = `${i}:${name}`; draw();
+        retellJob = await runJob(['retell', p, '--audience', name, '--llm', 'claude', '--scenes', String(i + 1)], {
+          onDone: async r => {
+            retellJob = null; retellBusy = null;
+            if (r.ok) try {
+              const fresh = await readTour(p);
+              for (const k of Object.keys(tour)) Reflect.deleteProperty(tour, k);
+              Object.assign(tour, fresh); tour.scenes ??= [];
+              original = JSON.stringify(tour); dirty = false;
+            } catch {}
+            draw();
+            if (!r.ok && msg()) msg().textContent = `✘ ${friendly(r).title}`;
+          } }).catch(e => { retellBusy = null; draw(); if (msg()) msg().textContent = `✘ ${e.message}`; return null; });
+      }
       async function generate() {
         const msg = $app.querySelector('#gen-msg');
         if (genText.trim().length < 20) { msg.innerHTML = '<div class="verdict bad">✘ Paste the story first (a title and what it should do).</div>'; return; }
@@ -1111,7 +1204,7 @@ export function simpleViews({ $app, h, api, fileUrl, ago, rel, render, TEMPLATES
       draw();
       const warn = e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
       addEventListener('beforeunload', warn);
-      return () => { removeEventListener('beforeunload', warn); genJob?.close(); pickJob?.close(); conv.close(); };
+      return () => { removeEventListener('beforeunload', warn); genJob?.close(); pickJob?.close(); retellJob?.close(); conv.close(); };
     },
   };
   return views;
