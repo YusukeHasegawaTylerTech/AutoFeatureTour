@@ -191,7 +191,9 @@ export async function takeCaptures(t, scene, { sceneId, baseUrl, opts = {}, outD
       await page.screenshot({ path: path.join(outDir, rel), clip, mask, style: '#tour-cursor { display: none !important; }', timeout: 10000 });
       const boxes = [];
       for (const loc of found) boxes.push(loc ? boxToFraction(await loc.boundingBox(), clip) : null);
-      writeEntry(outDir, { id, scene: sceneId, index, hash: captureHash(spec), url: page.url(), file: rel, width: Math.round(clip.width), height: Math.round(clip.height),
+      // The image's own pixels: the page's device scale (2 when the run records the sharp screencast) times the clip.
+      const dpr = await page.evaluate(() => window.devicePixelRatio).catch(() => 1) || 1;
+      writeEntry(outDir, { id, scene: sceneId, index, hash: captureHash(spec), url: page.url(), file: rel, width: Math.round(clip.width * dpr), height: Math.round(clip.height * dpr),
         crop, highlight: hlBox ? boxToFraction(hlBox, clip) : null, targets: boxes });
       Object.assign(entry, { ok: true, ms: Date.now() - started, url: page.url(), file: rel });
       report?.push(entry);

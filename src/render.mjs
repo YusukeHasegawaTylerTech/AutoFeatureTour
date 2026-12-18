@@ -293,3 +293,153 @@ export function loudnormFilter(measured, { target = -16, tp = -1.5, lra = 11 } =
   if (!measured) return `${base},aresample=48000`;
   return `${base}:measured_I=${measured.I}:measured_TP=${measured.TP}:measured_LRA=${measured.LRA}:measured_thresh=${measured.thresh}:offset=${measured.offset}:linear=true,aresample=48000`;
 }
+
+// ---- The polished look (src/look.mjs builds the expressions; these run them) ---------------------------------------
+
+/** ffmpeg, its stderr kept (loudnorm's measurements are printed there). */
+function ffmpegStderr(args, cwd) {
+  return new Promise((resolve, reject) => {
+    const p = spawn('ffmpeg', args, { cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    p.stderr.on('data', d => { err += d; if (err.length > 200000) err = err.slice(-100000); });
+    p.on('error', reject);
+    p.on('exit', code => (code === 0 ? resolve(err) : reject(new Error(`ffmpeg exited with ${code}: ${err.trim().split('\n').slice(-3).join(' | ')}`))));
+  });
+}
+
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+
+/**
+ * The frame's two stills, drawn once per render with ffmpeg's geq: frame-bg.png (the gradient [from, to] with the
+ * footage's soft shadow) and frame-mask.png (the footage's rounded corners, a grey alpha mask). layout: look.mjs
+ * frameLayout. Returns their file names in outDir.
+ */
+export async function makeFrameAssets(layout, [from, to], outDir, shadow = 0.45) {
+  const { roundedRectExpr } = await import('./look.mjs');
+  const [W, H] = layout.size;
+  const [a, b] = [rgb(from), rgb(to)];
+  const P = `(X/${W}*0.55+Y/${H}*0.45)`;
+  const ch = i => `${a[i]}+(${b[i] - a[i]})*${P}`;
+  const off = Math.round(layout.h * 0.02);
+  const shadowRect = roundedRectExpr({ ...layout, y: layout.y + off });
+  const blur = Math.max(2, Math.round(layout.h * 0.03));
+  const graph = [`color=c=black:s=${W}x${H}:d=1,format=rgb24,geq=r='${ch(0)}':g='${ch(1)}':b='${ch(2)}'[bg]`,
+    ...(shadow > 0 ? [`color=c=black:s=${W}x${H}:d=1,format=rgba,geq=r=0:g=0:b=0:a='${Math.round(255 * shadow)}*${shadowRect}',boxblur=${blur}:2[sh]`,
+      '[bg][sh]overlay=format=auto[out]'] : ['[bg]null[out]'])].join(';');
+  await run('ffmpeg', ['-y', '-v', 'error', '-filter_complex', graph, '-map', '[out]', '-frames:v', '1', 'frame-bg.png'], { cwd: outDir });
+  const mask = roundedRectExpr({ x: 0, y: 0, w: layout.w, h: layout.h, radius: layout.radius });
+  await run('ffmpeg', ['-y', '-v', 'error', '-filter_complex', `color=c=black:s=${layout.w}x${layout.h}:d=1,format=gray,geq=lum='255*${mask}'[m]`,
+    '-map', '[m]', '-frames:v', '1', 'frame-mask.png'], { cwd: outDir });
+  return { background: 'frame-bg.png', mask: 'frame-mask.png' };
+}
+
+/**
+ * A polished segment, <scene id>.mkv: like muxScene (a slide, its build frames, a card, or a clip under the
+ * narration), but the audio stays PCM until the one final encode, and a clip's footage goes through its zoom plan
+ * (look.mjs zoompanFilter) into the frame (footage: { plan, layout, assets, rect }) or the whole picture.
+ * Returns { file, length }.
+ */
+export async function muxPolished({ scene, clip, image, frames, outDir, size = [1920, 1080], footage = null, background = '0x1b2a41' }) {
+  const L = await import('./look.mjs');
+  const [w, h] = size;
+  const common = `scale=${w}:${h}:flags=lanczos:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${L.FPS},format=yuv420p`;
+  let length, inputs, video;
+  if (frames?.length) {
+    length = scene.seconds;
+    const said = scene.narrationSeconds || length;
+    const at = frames.map(f => Math.min(length, f.at * said));
+    const q = f => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`;
+    const list = frames.map((f, k) => `${q(f.file)}\nduration ${num(Math.max(0.04, (k + 1 < frames.length ? at[k + 1] : length) - at[k]))}`);
+    fs.writeFileSync(path.join(outDir, `${scene.id}-frames.txt`), `${list.join('\n')}\n${q(frames.at(-1).file)}\n`, 'utf8');
+    inputs = ['-f', 'concat', '-safe', '0', '-i', `${scene.id}-frames.txt`];
+    video = `[0:v]${common},tpad=stop_mode=clone:stop_duration=${num(length)}[v]`;
+    console.log(`${scene.id}  slide, ${frames.length} steps  ${num(length)}s`);
+  } else if (image && fs.existsSync(image)) {
+    length = scene.seconds;
+    inputs = ['-loop', '1', '-framerate', String(L.FPS), '-t', num(length), '-i', image];
+    video = `[0:v]${common}[v]`;
+    console.log(`${scene.id}  ${scene.card ? 'card' : 'slide'}  ${num(length)}s`);
+  } else if (clip && fs.existsSync(clip)) {
+    length = Math.max(await duration(clip), scene.seconds);
+    inputs = ['-i', clip];
+    const rect = footage?.rect ?? { w, h };
+    const zoom = L.zoompanFilter(footage?.plan?.keys, [rect.w, rect.h]) ?? `scale=${rect.w}:${rect.h}:flags=lanczos`;
+    const shot = `[0:v]fps=${L.FPS},tpad=stop_mode=clone:stop_duration=${num(length)},${zoom},setsar=1`;
+    if (footage?.layout && footage.assets) {
+      const { layout, assets } = footage;
+      inputs.push('-loop', '1', '-framerate', String(L.FPS), '-i', assets.background, '-loop', '1', '-framerate', String(L.FPS), '-i', assets.mask);
+      video = `${shot},format=yuva420p[fg];[3:v]format=gray,scale=${rect.w}:${rect.h}[m];[fg][m]alphamerge[fa];[2:v]format=yuv420p[bg];[bg][fa]overlay=${layout.x}:${layout.y}:shortest=1,fps=${L.FPS},format=yuv420p[v]`;
+    } else video = `${shot},pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${background},fps=${L.FPS},format=yuv420p[v]`;
+    console.log(`${scene.id}  clip + narration${footage?.plan?.keys?.length ? ', zoom' : ''}${footage?.layout ? ', frame' : ''}  ${num(length)}s`);
+  } else {
+    length = scene.seconds;
+    fs.writeFileSync(path.join(outDir, `${scene.id}.txt`), `${scene.number}. ${scene.title}`, 'utf8');
+    inputs = ['-f', 'lavfi', '-i', `color=c=${background}:s=${w}x${h}:r=${L.FPS}:d=${num(length)}`];
+    const font = FONT ? `fontfile='${FONT.replace(':', '\\:')}':` : '';
+    video = `[0:v]drawtext=${font}textfile=${scene.id}.txt:fontcolor=white:fontsize=72:x=(w-tw)/2:y=(h-th)/2,${common}[v]`;
+    console.log(`${scene.id}  title card  ${num(length)}s`);
+  }
+  // The narration is input 1, right after the picture's own (a frame's stills come after it).
+  const args = ['-y', '-v', 'error', ...inputs.slice(0, inputs.indexOf('-i') + 2), '-i', scene.wav, ...inputs.slice(inputs.indexOf('-i') + 2),
+    '-filter_complex', `${video};[1:a]aresample=48000,aformat=channel_layouts=stereo,apad[a]`,
+    '-map', '[v]', '-map', '[a]', '-t', num(length), ...x264(16), '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', `${scene.id}.mkv`];
+  await run('ffmpeg', args, { cwd: outDir });
+  return { file: `${scene.id}.mkv`, length };
+}
+
+/**
+ * Joins the polished segments into the video in one encode: crossfades (xfade + acrossfade, look.transitions) or
+ * back to back, the .ass overlays drawn in order (file names in outDir), background music under the voice (ducked
+ * with a sidechain compressor), two-pass loudnorm (look.loudness), and chapters (an ffmetadata file name).
+ */
+export async function joinPolished({ segments, outDir, output, look, ass = [], chaptersFile = null, music = null, encode = null }) {
+  const { xfadePlan } = await import('./look.mjs');
+  const n = segments.length;
+  const x = xfadePlan(segments.map(s => s.length), look.transitions ? Number(look.transitions.seconds) : 0);
+  const media = segments.flatMap(s => ['-i', s.file]);
+  const mi = n;
+  if (music) media.push('-stream_loop', '-1', '-i', music.file);
+  const ci = chaptersFile ? n + (music ? 1 : 0) : null;
+  const inputs = [...media, ...(chaptersFile ? ['-f', 'ffmetadata', '-i', chaptersFile] : [])];
+  const v = [], a = [];
+  if (x.d > 0 && n > 1) {
+    let pv = '[0:v]', pa = '[0:a]';
+    for (let k = 1; k < n; k++) {
+      const last = k === n - 1;
+      v.push(`${pv}[${k}:v]xfade=transition=${look.transitions.kind ?? 'fade'}:duration=${num(x.d)}:offset=${num(x.starts[k])}${last ? '[vj]' : `[v${k}]`}`);
+      a.push(`${pa}[${k}:a]acrossfade=d=${num(x.d)}${last ? '[aj]' : `[a${k}]`}`);
+      pv = `[v${k}]`; pa = `[a${k}]`;
+    }
+  } else if (n > 1) {
+    v.push(`${segments.map((_, k) => `[${k}:v]`).join('')}concat=n=${n}:v=1:a=0[vj]`);
+    a.push(`${segments.map((_, k) => `[${k}:a]`).join('')}concat=n=${n}:v=0:a=1[aj]`);
+  } else { v.push('[0:v]null[vj]'); a.push('[0:a]anull[aj]'); }
+  const overlays = [ass].flat().filter(Boolean);
+  v.push(`[vj]${overlays.length ? overlays.map(f => `subtitles=${f}`).join(',') : 'null'}[vout]`);
+  let voice = '[aj]';
+  if (music) {
+    const vol = Number(music.volume ?? 0.12);
+    a.push(`[${mi}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:${num(x.total)},volume=${vol}[mus]`);
+    if (music.duck !== false) {
+      a.push('[aj]asplit=2[vo][sc]', '[mus][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=500[duck]', '[vo][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[am]');
+    } else a.push('[aj][mus]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[am]');
+    voice = '[am]';
+  }
+  const audioGraph = norm => [...a, `${voice}${norm}aresample=48000[aout]`].join(';');
+  let norm = '';
+  if (look.loudness) {
+    const { I, TP, LRA } = look.loudness;
+    // Pass 1: measure the joined audio (no picture decoded); pass 2 applies it, linearly.
+    const err = await ffmpegStderr(['-hide_banner', '-nostats', ...media, '-filter_complex',
+      audioGraph(`loudnorm=I=${I}:TP=${TP}:LRA=${LRA}:print_format=json,`), '-map', '[aout]', '-vn', '-f', 'null', '-'], outDir);
+    const m = err.match(/\{[^{}]*"input_i"[^{}]*\}/s);
+    const j = m ? JSON.parse(m[0]) : null;
+    norm = j && Number.isFinite(Number(j.input_i)) && Number(j.input_i) > -70
+      ? `loudnorm=I=${I}:TP=${TP}:LRA=${LRA}:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset}:linear=true,`
+      : ''; // silence (--speech silent): nothing to normalise
+  }
+  await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', [...v, audioGraph(norm)].join(';'),
+    '-map', '[vout]', '-map', '[aout]', ...(ci !== null ? ['-map_chapters', String(ci)] : []),
+    ...(encode ? [...encode.video, ...encode.audio] : [...x264(20), '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k']), '-movflags', '+faststart', output], { cwd: outDir });
+  return path.join(outDir, output);
+}

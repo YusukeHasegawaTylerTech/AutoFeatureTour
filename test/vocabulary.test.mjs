@@ -31,11 +31,14 @@ async function vocab(steps, { url = '/vocab', ...extra } = {}) {
   const file = path.join(dir, 'vocab.tour.json');
   fs.copyFileSync(path.join(root, 'test', 'fixture', 'attachment.txt'), path.join(dir, 'attachment.txt'));
   fs.writeFileSync(file, JSON.stringify({ name: 'vocab', baseUrl: app.url, timeouts: { action: 3000, verify: 2000, waitFor: 2000 }, retries: 0, ...extra,
-    scenes: [{ title: 'Vocabulary', narration: 'Every step.', url, steps }] }));
+    // A list of step lists: one scene each, each starting from the url (a dry run skips the rest of a scene after its
+    // first blocking failure, so independent failures go in scenes of their own).
+    scenes: Array.isArray(steps[0]) ? steps.map((list, i) => ({ title: `Vocabulary ${i + 1}`, narration: 'Every step.', url, steps: list }))
+      : [{ title: 'Vocabulary', narration: 'Every step.', url, steps }] }));
   const r = await aft(['validate', file]);
   const vj = r.doc?.runDir && path.join(r.doc.runDir, 'validation.json');
   const report = vj && fs.existsSync(vj) ? JSON.parse(fs.readFileSync(vj, 'utf8')).report : [];
-  return { ...r, report: report.filter(s => s.scene === 'scene-01') };
+  return { ...r, report: Array.isArray(steps[0]) ? report : report.filter(s => s.scene === 'scene-01') };
 }
 
 describe('step vocabulary', e2e({ concurrency: 3, timeout: 600000 }), () => {
@@ -77,21 +80,26 @@ describe('step vocabulary', e2e({ concurrency: 3, timeout: 600000 }), () => {
   });
 
   test('each failure gets its class', async () => {
-    const steps = [
-      { verify: { role: 'row' }, count: 5 },                                          // 1 criterion: count
-      { click: 'Break', waitForResponse: '/api/fail', status: 200 },                  // 2 app: wrong status
-      { dialog: 'accept', expect: 'Remove' }, { click: 'Delete' },                     // 4 criterion: dialog text
-      { download: 'Download report', expect: 'invoice' },                             // 5 criterion: file name
-      { verify: 'I agree', state: 'checked' },                                        // 6 criterion: state
-      { waitFor: '#panel', state: 'detached', timeout: 800 },                         // 7 script: never detached
-      { verify: { url: '/elsewhere' } },                                              // 8 criterion: url
-      { click: { role: 'button', name: 'Nope', within: { role: 'region', name: 'Panel B' } }, timeout: 800 }, // 9 script
-      { verify: '#which', exactText: 'something' },                                   // 10 criterion: text
+    // Each failure in a scene of its own (scene k), its failing step last.
+    const groups = [
+      [{ verify: { role: 'row' }, count: 5 }],                                         // 1 criterion: count
+      [{ click: 'Break', waitForResponse: '/api/fail', status: 200 }],                 // 2 app: wrong status
+      [{ dialog: 'accept', expect: 'Remove' }, { click: 'Delete' }],                    // 4 criterion: dialog text
+      // (after the Delete dialog, as the single-scene version had it: on a freshly loaded page the link's click reads as
+      // covered by #ask; open issue)
+      [{ dialog: 'accept' }, { click: 'Delete' }, { download: 'Download report', expect: 'invoice' }], // 5 criterion: file name
+      [{ verify: 'I agree', state: 'checked' }],                                       // 6 criterion: state
+      [{ waitFor: '#panel', state: 'detached', timeout: 800 }],                        // 7 script: never detached
+      [{ verify: { url: '/elsewhere' } }],                                             // 8 criterion: url
+      [{ click: { role: 'button', name: 'Nope', within: { role: 'region', name: 'Panel B' } }, timeout: 800 }], // 9 script
+      [{ verify: '#which', exactText: 'something' }],                                  // 10 criterion: text
     ];
-    const r = await vocab(steps);
+    const r = await vocab(groups);
     assert.equal(r.code, 2, r.err); // validate: blocking failures
-    const by = n => r.report.find(s => s.step === n);
-    assert.deepEqual([1, 2, 4, 5, 6, 7, 8, 9, 10].map(n => [n, by(n)?.failure]),
+    const ids = [1, 2, 4, 5, 6, 7, 8, 9, 10];
+    const byScene = groups.map((g, k) => r.report.find(s => s.scene === `scene-${String(k + 1).padStart(2, '0')}` && s.step === g.length));
+    const by = n => byScene[ids.indexOf(n)];
+    assert.deepEqual(ids.map(n => [n, by(n)?.failure]),
       [[1, 'criterion'], [2, 'app'], [4, 'criterion'], [5, 'criterion'], [6, 'criterion'], [7, 'script'], [8, 'criterion'], [9, 'script'], [10, 'criterion']]);
     assert.match(by(1).error, /\d+ visible, expected 5/);
     assert.match(by(2).error, /GET \S*\/api\/fail 500 \(expected 200\)/);
@@ -135,13 +143,14 @@ describe('captured values, pinned bars, text case', e2e({ concurrency: 2, timeou
   });
 
   test('capture failures and case-only text mismatches say what to fix', async () => {
+    // One scene each: a dry run doesn't run the rest of a scene after a blocking failure.
     const r = await vocab([
-      { fill: 'Code to enter', text: '{vars.never}' },                     // 1 not captured
-      { capture: '#code', pattern: '^X(\\d+)$', as: 'bad' },              // 2 no match
-      { verify: '#status', text: 'PAUSED d' },                            // 3 unrelated: no case hint
-      { verify: '#status', exactText: 'pAUSED' },                         // 4 case only
+      [{ fill: 'Code to enter', text: '{vars.never}' }],                   // 1 not captured
+      [{ capture: '#code', pattern: '^X(\\d+)$', as: 'bad' }],            // 2 no match
+      [{ verify: '#status', text: 'PAUSED d' }],                          // 3 unrelated: no case hint
+      [{ verify: '#status', exactText: 'pAUSED' }],                       // 4 case only
     ], { url: '/pinned' });
-    const by = n => r.report.find(s => s.step === n);
+    const by = n => r.report.find(s => s.scene === `scene-0${n}` && s.step === 1);
     assert.equal(by(1).failure, 'script');
     assert.match(by(1).error, /no captured value "never"/);
     assert.equal(by(2).failure, 'script');

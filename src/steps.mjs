@@ -518,25 +518,35 @@ export async function runStep(t, step0, { baseUrl, timeouts = {}, ready: readyCf
     case 'fill': case 'type': {
       const field = await el(step[a]);
       const text = String(step.text ?? '');
+      // The event log (video look: key chips) never has a secret's text.
+      const typed = (at, t1) => t.logEvent?.('type', { t: t1, t1: t.now?.(), x: at?.x, y: at?.y, box: at?.box, text: step.secret ? '•••' : text });
       if (step.secret) {
         // Set through the DOM, not typed: the value never appears in Playwright's action log or a trace.
-        await t.moveTo(field);
+        const at = await t.moveTo(field);
+        const t1 = t.now?.();
         await field.evaluate((e, [v, append]) => { e.value = append ? e.value + v : v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); },
           [text, a === 'type']);
-      } else if (a === 'fill') await t.typeInto(field, text);
-      else { await t.click(field); await field.pressSequentially(text, { delay: step.delay !== undefined ? Number(step.delay) : 45 }); }
+        typed(at, t1);
+      } else if (a === 'fill') await t.typeInto(field, text); // logs its own "type" event
+      else {
+        const at = await t.click(field);
+        const t1 = t.now?.();
+        await field.pressSequentially(text, { delay: step.delay !== undefined ? Number(step.delay) : 45 });
+        typed(at, t1);
+      }
       break;
     }
     case 'clear': { const f = await el(step.clear); await t.moveTo(f); await f.clear(); break; }
     case 'focus': { const f = await el(step.focus); await t.moveTo(f); await f.focus(); break; }
     case 'press':
-      if (step.on) { const f = await el(step.on); await t.moveTo(f); await f.press(step.press); }
-      else await page.keyboard.press(step.press);
+      if (step.on) { const f = await el(step.on); const at = await t.moveTo(f); await f.press(step.press); t.logEvent?.('press', { key: step.press, x: at?.x, y: at?.y, box: at?.box }); }
+      else { await page.keyboard.press(step.press); t.logEvent?.('press', { key: step.press }); }
       await sleep(300); await settled(page); break;
     case 'check': case 'uncheck': {
       const box = await el(step[a]);
-      await t.moveTo(box);
+      const at = await t.moveTo(box);
       await (a === 'check' ? box.check({ timeout }) : box.uncheck({ timeout }));
+      t.logEvent?.('click', { x: at?.x, y: at?.y, box: at?.box });
       await settled(page);
       break;
     }
@@ -544,8 +554,9 @@ export async function runStep(t, step0, { baseUrl, timeouts = {}, ready: readyCf
     case 'point': await t.moveTo(await el(step.point), { steps: 35 }); break;
     case 'select': {
       const sel = await el(step.select);
-      await t.moveTo(sel);
+      const at = await t.moveTo(sel);
       await sel.selectOption(step.option);
+      t.logEvent?.('click', { x: at?.x, y: at?.y, box: at?.box });
       break;
     }
     case 'upload': {
@@ -562,22 +573,33 @@ export async function runStep(t, step0, { baseUrl, timeouts = {}, ready: readyCf
       const from = await el(step.drag);
       const to = await el(step.to);
       const a0 = await t.moveTo(from);
+      const t1 = t.now?.();
       await page.mouse.down();
       await to.scrollIntoViewIfNeeded();
       const b = await to.boundingBox();
       if (!b) throw new Error('drop target not visible');
-      await page.mouse.move(a0.x ?? b.x, a0.y ?? b.y, { steps: 5 });
-      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 30 });
+      await page.mouse.move(a0?.x ?? b.x, a0?.y ?? b.y, { steps: 5 });
+      const drop = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      await page.mouse.move(drop.x, drop.y, { steps: 30 });
       await page.mouse.up();
+      t.logEvent?.('drag', { t: t1, t1: t.now?.(), from: a0 ? { x: a0.x, y: a0.y } : drop, to: drop });
       await settled(page);
       break;
     }
     case 'scroll': {
       if (typeof step.scroll === 'number' || /^-?\d+(\.\d+)?$/.test(String(step.scroll))) {
         const vp = page.viewportSize();
-        await page.mouse.move(vp.width / 2, vp.height / 2, { steps: 20 });
+        const mid = { x: vp.width / 2, y: vp.height / 2 };
+        if (t.movePoint) await t.movePoint(mid, { steps: 20 });
+        else await page.mouse.move(mid.x, mid.y, { steps: 20 });
         await page.mouse.wheel(0, Number(step.scroll));
-      } else await t.moveTo(await el(step.scroll), { steps: 30 }); // moveTo scrolls it into view
+        t.logEvent?.('scroll', { x: mid.x, y: mid.y, dy: Number(step.scroll) });
+      } else {
+        const before = await page.evaluate(() => scrollY).catch(() => 0);
+        const at = await t.moveTo(await el(step.scroll), { steps: 30 }); // moveTo scrolls it into view
+        const dy = (await page.evaluate(() => scrollY).catch(() => 0)) - before;
+        if (at && dy) t.logEvent?.('scroll', { x: at.x, y: at.y, dy });
+      }
       await sleep(400);
       break;
     }
@@ -599,7 +621,7 @@ export async function runStep(t, step0, { baseUrl, timeouts = {}, ready: readyCf
     case 'capture': await capture(t, step, { timeout, warnings }); break;
     case 'pin': await pin(t, step, { timeout, warnings }); break;
     case 'wait': await sleep(Number(step.wait) * 1000); break;
-    case 'at': await t.at(Number(step.at)); break;
+    case 'at': await t.at(typeof step.at === 'string' ? step.at : Number(step.at)); break;
     case 'dialog': t.dialogPlan = { action: step.dialog, text: step.text, expect: step.expect }; break;
     case 'signInAs': {
       // Another login role, in the same browser (the run installs t.signInAs; see accountSwitcher in declarative.mjs).
@@ -766,6 +788,10 @@ export async function runSteps(t, steps, { baseUrl, onError = 'fail', unpaced = 
     t.stepLabel = `${a} ${JSON.stringify(shown(step)[a] ?? '').slice(0, 60)}`;
     const marks = { net: t.networkFailures?.length ?? 0, con: t.consoleErrors?.length ?? 0 };
     t.stepWarnings = warnings;
+    // For the video's look: "zoom": false keeps the camera still on this step; unpaced and off-camera steps move the
+    // mouse at once (no eased path).
+    t.stepZoom = step.zoom !== false;
+    t.fastMoves = !!(unpaced || hidden || fastForward);
     try {
       // A known issue already on screen (a popup left by the previous step, or by the page loading) goes first.
       await t.workarounds?.checkpoint(t, { warnings });

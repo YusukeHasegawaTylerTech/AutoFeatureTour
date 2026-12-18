@@ -165,3 +165,15 @@ test('reuse: a scene with no footage in either form is recorded', () => {
   assert.equal(p.scenes.length, 0);
   assert.match(p.changed, /no footage/);
 });
+
+test('reuse: "zoom": false on a step or a scene is presentation only; an "at" word anchor is not', () => {
+  const base = [browser(1)];
+  const key = scenes => fingerprints(tour(scenes), speech).scenes[0].key;
+  const step = structuredClone(base); step[0].steps[0].zoom = false;
+  assert.equal(key(step), key(base));
+  const scene = structuredClone(base); scene[0].zoom = false;
+  assert.equal(key(scene), key(base));
+  const at = structuredClone(base); at[0].steps.unshift({ at: 0.5 });
+  const word = structuredClone(base); word[0].steps.unshift({ at: 'word:Go' });
+  assert.notEqual(key(word), key(at));
+});

@@ -94,11 +94,14 @@ describe('alternatives and heal', () => {
     assert.equal(await heal(fakeRoot({ 'testId:save-btn': 2 }), 'Save', { store: store({ testId: 'save-btn' }), timeout: 0, suggest: async () => [] }), null);
   });
 
-  test('suggest heals with the same role, exactly; with no role known there is no suggest heal', async () => {
+  test('suggest heals a target found before (a fingerprint) with the same role, exactly; never one never found, nor without a role', async () => {
     const root = fakeRoot({ 'role:button:Save changes': 1 });
     let asked = null;
     const names = async (r, t, o) => { asked = o; return ['Save changes']; };
-    const h = await heal(root, { role: 'button', name: 'Save' }, { store: store(null), timeout: 0, suggest: names });
+    // Never found before (no fingerprint): a typo, not a renamed label, so no heal and suggest isn't asked.
+    assert.equal(await heal(root, { role: 'button', name: 'Save' }, { store: store(null), timeout: 0, suggest: names }), null);
+    assert.equal(asked, null);
+    const h = await heal(root, { role: 'button', name: 'Save' }, { store: store({ role: 'button', name: 'Save' }), timeout: 0, suggest: names });
     assert.deepEqual([h.to, h.via, asked.role], [{ role: 'button', name: 'Save changes', exact: true }, 'suggest', 'button']);
     // The role from the fingerprint when the target has none.
     assert.equal((await heal(root, 'Save', { store: store({ role: 'button', name: 'Save' }), timeout: 0, suggest: names })).via, 'suggest');
@@ -109,7 +112,7 @@ describe('alternatives and heal', () => {
 
   test('the real suggest(): same-role names first', async () => {
     const root = { ...fakeRoot({ 'role:button:Save now': 1 }), evaluate: async () => [{ s: 'Save', r: 'heading' }, { s: 'Save now', r: 'button' }] };
-    const h = await heal(root, { role: 'button', name: 'Save' }, { store: store(null), timeout: 0 });
+    const h = await heal(root, { role: 'button', name: 'Save' }, { store: store({ role: 'button', name: 'Save' }), timeout: 0 });
     assert.deepEqual(h?.to, { role: 'button', name: 'Save now', exact: true });
   });
 });

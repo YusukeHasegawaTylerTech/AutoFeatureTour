@@ -184,8 +184,10 @@ export async function heal(root, target, { store, timeout = 1500, role, suggest:
       const loc = await unique(root, a);
       if (loc) return { locator: loc, to: a, via: VIA[Object.keys(a)[0]] };
     }
-    if (r) {
-      // The closest name of the same role: the target's own name first, else the one the fingerprint saw.
+    // The closest name of the same role, only for a target that was found before (a fingerprint): its label changed.
+    // A target never found (a typo, a step that never worked) fails with its "did you mean" instead of passing.
+    if (r && fp) {
+      // The target's own name first, else the one the fingerprint saw.
       const want = typeof target === 'string' || target?.name || target?.label || target?.text ? target : fp?.name ? { name: fp.name } : target;
       const found = await Promise.resolve().then(() => names(root, want, { role: r })).catch(() => []);
       for (const name of found ?? []) {

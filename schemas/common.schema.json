@@ -8,6 +8,11 @@
       "pattern": "^\\{(args|data|env:)[A-Za-z0-9_.:-]*\\}$",
       "description": "A placeholder filled in when the tour loads: {args.x} (fragment parameter), {data.x} (fixture data) or {env:NAME}."
     },
+    "placeholder_or_word": {
+      "description": "A placeholder, or a word anchor: \"word:<word or phrase>[#n]\", the moment that word (its nth occurrence) is said in the scene's narration.",
+      "type": "string",
+      "pattern": "^(\\{(args|data|env:)[A-Za-z0-9_.:-]*\\}|word:.+)$"
+    },
     "locator": {
       "description": "What a step acts on. A string tries, in order: button/link/tab/menuitem/checkbox/radio/option/switch/combobox/textbox by exact name, label, placeholder, the same roles by partial name, exact then partial text, a name=\"…\" attribute, and a custom-element tag; a string starting with #, ., [ or css= is CSS. Or an object.",
       "anyOf": [
@@ -716,6 +721,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -852,6 +861,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -950,6 +963,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -1050,6 +1067,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -1149,6 +1170,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -1247,6 +1272,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -1354,6 +1383,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -1475,6 +1508,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -1575,6 +1612,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -1673,6 +1714,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -1777,6 +1822,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -1876,6 +1925,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -1974,6 +2027,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -2104,6 +2161,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -2219,6 +2280,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -2322,6 +2387,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -2429,6 +2498,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -2538,6 +2611,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -2632,6 +2709,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -2810,6 +2891,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -2938,6 +3023,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -3141,6 +3230,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -3249,6 +3342,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -3295,10 +3392,10 @@
     },
     "action_at": {
       "type": "object",
-      "description": "Wait until this fraction of the scene's narration has played (0–1); places the next actions in time.",
+      "description": "Wait until this point of the scene's narration: a fraction of it (0–1), or \"word:<word>\" (the moment the voice says that word, from its word times; \"word:Export#2\" for its second occurrence), so the next action lands as it is said. A word the narration doesn't have is a SCRIPT failure.",
       "properties": {
         "at": {
-          "description": "Fraction of the narration, 0 to 1.",
+          "description": "A fraction of the narration (0 to 1), or \"word:<word or phrase>[#n]\".",
           "anyOf": [
             {
               "type": "number",
@@ -3306,7 +3403,7 @@
               "maximum": 1
             },
             {
-              "$ref": "common.schema.json#/$defs/placeholder"
+              "$ref": "common.schema.json#/$defs/placeholder_or_word"
             }
           ]
         },
@@ -3356,6 +3453,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -3467,6 +3568,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -3569,6 +3674,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -3687,6 +3796,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -3793,6 +3906,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",
@@ -3916,6 +4033,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -4019,6 +4140,10 @@
           "type": "string",
           "description": "A note for people; ignored."
         },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
+        },
         "knownIssue": {
           "type": "object",
           "description": "A real app issue makes this step fail, for now (from the review). It still runs: a failure is reported as the known issue and the run carries on (\"passed with known issues\"); when it passes, the run says the issue looks fixed.",
@@ -4121,6 +4246,10 @@
         "comment": {
           "type": "string",
           "description": "A note for people; ignored."
+        },
+        "zoom": {
+          "type": "boolean",
+          "description": "false: the polished look never zooms in on what this step does (its cursor, clicks and keys are still drawn). Presentation only: never makes --reuse record again."
         },
         "knownIssue": {
           "type": "object",

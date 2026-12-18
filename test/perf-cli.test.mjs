@@ -124,7 +124,7 @@ describe('one encode, a lean run folder', e2e({ concurrency: 1, timeout: 900000 
     assert.equal(r.json.data.codec, 'h264');
     assert.match(r.log, /Done: .*\(\d+(\.\d+)? s, \d+\.\d MB, balanced h264\)/);
     const files = fs.readdirSync(runDir);
-    for (const gone of ['trace.zip', 'trace-failed.zip', 'recording.webm', 'clips']) assert.ok(!files.includes(gone), `${gone} is left in the run folder`);
+    for (const gone of ['trace.zip', 'trace-failed.zip', 'recording.webm', 'recording.mp4', 'clips']) assert.ok(!files.includes(gone), `${gone} is left in the run folder`);
     assert.deepEqual(files.filter(f => /^scene-\d+.*\.(wav|mp4|txt)$/.test(f)), [], 'no scene intermediates');
     assert.ok(files.includes('footage.mp4'), 'footage.mp4 is kept for --reuse');
     const timings = readJson(path.join(runDir, 'timings.json'));
@@ -164,7 +164,8 @@ describe('one encode, a lean run folder', e2e({ concurrency: 1, timeout: 900000 
     assert.deepEqual([pic.width, pic.height], [1280, 720]);
     assert.equal(r.json.data.size, 'small');
     assert.ok(fs.existsSync(path.join(r.json.runDir, 'scene-01.wav')), '--keep-intermediates keeps scene-01.wav');
-    assert.ok(fs.existsSync(path.join(r.json.runDir, 'recording.webm')));
+    // the raw recording: the screencast's recording.mp4, or recording.webm with AFT_CAPTURE=playwright
+    assert.ok(['recording.mp4', 'recording.webm'].some(f => fs.existsSync(path.join(r.json.runDir, f))));
   });
 
   test('a bad --size stops the run before anything runs (exit 1)', async () => {

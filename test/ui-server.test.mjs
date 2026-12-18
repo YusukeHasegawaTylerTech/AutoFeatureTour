@@ -39,7 +39,7 @@ before(async () => {
     { id: 1, name: 'account', kind: 'hooks', status: 'done', undo: { hooks: [{ run: 'delete-account --password pw-in-undo-9' }] } },
     { id: 2, name: 'seed', kind: 'hooks', status: 'undone', undo: { hooks: [{ run: 'x' }] } }] });
 
-  server = spawn(process.execPath, [path.join(repo, 'ui', 'server.mjs'), '--root', root, '--port', '0', '--no-open'],
+  server = spawn(process.execPath, [path.join(repo, 'ui', 'server.mjs'), '--home', root, '--port', '0', '--no-open'],
     { windowsHide: true, env: Object.fromEntries(Object.entries({ ...process.env, AFT_UI_TOKEN: TOKEN }).filter(([k]) => !k.startsWith('DEMO_'))), stdio: ['ignore', 'pipe', 'pipe'] });
   base = await new Promise((ok, bad) => {
     let out = '';

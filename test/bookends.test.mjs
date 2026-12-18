@@ -36,7 +36,7 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 <style>body{margin:0;font:24px system-ui;background:#fff}h1{margin:40px}#status{margin:0 40px}
 #hit{position:absolute;left:300px;top:260px;width:240px;height:120px;background:#ff0000;border:0;color:#ff0000;font-size:1px}</style></head>
 <body><h1>Bookends demo</h1><p id="status">Ready</p><button id="hit">Press</button></body></html>`;
-const BUTTON = { x: 300, y: 260, w: 240, h: 120 };
+const BUTTON0 = { x: 300, y: 260, w: 240, h: 120 }, BUTTON = BUTTON0;
 
 const STORY = { id: 'DEMO-7', title: 'Bookends demo', description: 'A page with a heading, a status and a button.',
   acceptanceCriteria: ['The heading shows', 'The status says Done', 'The button is there'] };
@@ -133,7 +133,11 @@ describe('standard slides end to end', e2e({ concurrency: 1, timeout: 900000 }),
     const cap = caps.captures.find(c => c.scene === 'scene-06');
     assert.ok(cap?.highlight, JSON.stringify(caps));
     const px = { x: cap.highlight.x * cap.width, y: cap.highlight.y * cap.height, w: cap.highlight.w * cap.width, h: cap.highlight.h * cap.height };
-    const slack = 3;
+    // The image is in device pixels (2× when the run records the screencast); the button's box is in CSS pixels of the
+    // 1440-wide viewport the capture keeps.
+    const k = cap.width / 1440;
+    const BUTTON = { x: BUTTON0.x * k, y: BUTTON0.y * k, w: BUTTON0.w * k, h: BUTTON0.h * k };
+    const slack = 3 * k;
     assert.ok(px.x <= BUTTON.x + slack && px.y <= BUTTON.y + slack, JSON.stringify(px));
     assert.ok(px.x + px.w >= BUTTON.x + BUTTON.w - slack && px.y + px.h >= BUTTON.y + BUTTON.h - slack, JSON.stringify(px));
     assert.ok(px.w * px.h <= BUTTON.w * BUTTON.h * 3, `the box is much bigger than the button: ${JSON.stringify(px)}`);

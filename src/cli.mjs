@@ -116,6 +116,12 @@
 // --trace on-failure|always|off: the Playwright trace only for a failed run (trace-failed.zip, the default), on every
 // run (trace.zip), or never (the tour's or platform's "trace" otherwise). validate: steps after a blocking failure in a
 // scene aren't run (validation.md "Not reached"); the next scene starts again from its "url".
+// The look ("video.look"; AGENTS.md, Look): --look plain|polished (default plain, the single encode; AFT_LOOK sets it for every run):
+// polished zooms in on the actions, draws the cursor with click ripples and key chips, frames the footage, crossfades
+// between scenes, adds a title and an end card, normalises loudness and writes chapters; --no-zoom, --no-frame,
+// --no-transitions, --no-cards turn parts off; --music <file> / --no-music for background music (ducked under the voice).
+// Presentation only: --reuse never records again for it. AFT_CAPTURE=playwright records with Playwright's own video
+// (recording.webm) instead of the sharp screencast (recording.mp4).
 // Hand triage: --headed --pause (stop at the failure with the Playwright inspector), --until-step N / --from-step N
 // (scene steps counted across the tour; steps before --from-step run fast and unpaced), --zip (triage.zip).
 // Iterating on later scenes of a tour that creates data: aft run --from-stage [<name>] [--from-scene N] records only
@@ -138,7 +144,8 @@
 // page that never loaded, during a step) · 6 LOGIN failure · 7 TOOLING failure (ffmpeg, voice, browser, disk) ·
 // 8 BUSY (another aft process holds what it needs, with --no-wait or past --wait-timeout) ·
 // 130 interrupted (Ctrl+C; the partial report and bundle are still written). A failed run writes no video; it
-// leaves report.json, report.md, triage/, screens/failure.png, trace-failed.zip and recording-failed.webm.
+// leaves report.json, report.md, triage/, screens/failure.png, trace-failed.zip and recording-failed.mp4 (.webm with
+// AFT_CAPTURE=playwright).
 // --fresh-login: sign in again even if a saved session exists (expired sessions are renewed automatically anyway).
 // Commands at the same time (terminals, checkouts, a script with &): a run waits while another aft process uses the
 // same platform environment's data (unless its "concurrency" policy shares it) or while AFT_MAX_RUNS (default 3) runs
@@ -200,7 +207,8 @@ const ENGINE = new Set(['_', 'record', 'noRecord', 'out', 'clips', 'voice', 'rat
   'audience', 'voiceFor', 'accept', 'scenes', 'say', 'noPlay', 'force', 'reuseFrom',
   // The final file (C3/C4): --size, --codec, --legacy-render, --keep-intermediates. --trace is NOT here: it reaches the
   // tour as ctx.options.trace (src/declarative.mjs).
-  'size', 'codec', 'legacyRender', 'keepIntermediates']);
+  'size', 'codec', 'legacyRender', 'keepIntermediates',
+  'look', 'noZoom', 'noFrame', 'noTransitions', 'noCards', 'music', 'noMusic']);
 const safeName = s => String(s).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'tour';
 
 /** A spike's write-up in the standard form (src/findings.mjs); `aft scratch --from findings.md` makes the deck from it. */
@@ -800,16 +808,26 @@ const narrationPlan = scenes => scenes.filter(s => !s.offCamera && !s.slide).map
  * extra.narration: the plan, or a promise of it (the voice is still being made while the app starts and signs in;
  * Tour.scene waits for it before the first paced scene).
  */
-function newTour(def, outDir, scenes, args, extra = {}) {
-  return new Tour({ outDir, viewport: def.viewport, mask: def.mask, headless: !args.headed, ...extra, narration: extra.narration ?? narrationPlan(scenes) });
+function newTour(def, outDir, scenes, args, { look = null, narration: given, ...extra } = {}) {
+  // Slides are drawn, not recorded: the browser's narration plan has only the recorded scenes. Each scene's text (and,
+  // once spoken, its word times) lets an "at": "word:Export" step land as the word is said; a dry run has the text only.
+  const narration = s => ({ id: s.id, seconds: s.recordSeconds ?? s.seconds ?? estimateSeconds(s.narration), text: spokenText(s.narration ?? ''),
+    ...(!extra.dryRun && s.words ? { words: timeWords(spokenText(s.narration ?? ''), t => spokenText(t, def.pronounce), s.words, s.narrationSeconds) } : {}) });
+  const plan = () => scenes.filter(s => !s.offCamera && !s.slide).map(narration);
+  // given: a promise while the voice is still being made (Tour.scene awaits it before the first paced scene).
+  const planned = given === undefined ? plan() : typeof given?.then === 'function' ? given.then(() => plan()) : given;
+  return new Tour({ outDir, viewport: def.viewport, mask: def.mask, headless: !args.headed,
+    // The polished look draws its own cursor over headless recordings, so the page's dot is left out there.
+    capture: process.env.AFT_CAPTURE, renderedCursor: !!(look?.cursor && !args.headed),
+    ...extra, narration: planned });
 }
 
 /** The run in progress, so a signal handler can still finalize its report and bundle. */
 let active = null;
 
-async function recordWith(def, tourDir, outDir, scenes, args, { dryRun = false, carry = null, narration } = {}) {
+async function recordWith(def, tourDir, outDir, scenes, args, { dryRun = false, carry = null, narration, look = null } = {}) {
   if (!def.record) throw new UsageError(`${def.name} has no record(ctx); render it without --record to use clips or title cards`);
-  const tour = newTour(def, outDir, scenes, args, { dryRun, ...(narration ? { narration } : {}) });
+  const tour = newTour(def, outDir, scenes, args, { dryRun, look, ...(narration ? { narration } : {}) });
   const options = Object.fromEntries(Object.entries(args).filter(([k]) => !ENGINE.has(k)));
   if (envOf(args)) options.env = envOf(args);
   const range = args.fromStep || args.untilStep ? { n: 0, from: Number(args.fromStep ?? 0), until: Number(args.untilStep ?? 0) } : null;
@@ -855,13 +873,15 @@ async function recordWith(def, tourDir, outDir, scenes, args, { dryRun = false, 
     ctx.report.artifacts = ctx.artifacts ?? [];
     ctx.report.notReached ??= []; // a dry run's steps after a blocking failure (src/steps.mjs, src/declarative.mjs)
     await tour.close();
-    // A failed run leaves Playwright's partial video under a random name; give it a predictable one.
+    // A failed run leaves Playwright's partial video under a random name; give it a predictable one. (A screencast's
+    // footage is kept by tour.close() as recording-failed.mp4.)
     for (const f of fs.readdirSync(outDir).filter(f => /^page@.*\.webm$/.test(f))) {
       try { fs.renameSync(path.join(outDir, f), path.join(outDir, 'recording-failed.webm')); } catch { /* still being written; keep its name */ }
     }
-    // The scene windows it did film, so their footage in recording-failed.webm can be cut and reused.
-    if (fs.existsSync(path.join(outDir, 'recording-failed.webm')) && tour.timings?.length && !fs.existsSync(path.join(outDir, 'timings.json')))
-      try { fs.writeFileSync(path.join(outDir, 'timings-failed.json'), JSON.stringify({ failed: true, scenes: tour.timings }, null, 2)); } catch { /* best effort */ }
+    // The scene windows it did film, so their footage in recording-failed.mp4 / .webm can be cut and reused.
+    if (['recording-failed.mp4', 'recording-failed.webm'].some(f => fs.existsSync(path.join(outDir, f))) && tour.timings?.length && !fs.existsSync(path.join(outDir, 'timings.json')))
+      try { fs.writeFileSync(path.join(outDir, 'timings-failed.json'), JSON.stringify({ failed: true,
+        recording: fs.existsSync(path.join(outDir, 'recording-failed.mp4')) ? 'recording-failed.mp4' : 'recording-failed.webm', scenes: tour.timings }, null, 2)); } catch { /* best effort */ }
   }
   return ctx.report;
 }
@@ -1227,6 +1247,7 @@ async function render(def, tourDir, outDir, args) {
   try { tls = timelineSettings(def.video, args); } catch (e) { throw new UsageError(e.message); }
   // The final file (--size, --codec over the tour's "video", over the platform's); --legacy-render: the old pipeline.
   const choice = videoChoice(args, def.video);
+  const { L, look } = await lookFor(def, tourDir, args);
   // The machine's clock for timeline.json: from the run's start (run.json) through each phase of this render.
   const clockAt = { start: (() => { try { return Date.parse(JSON.parse(fs.readFileSync(path.join(outDir, 'run.json'), 'utf8')).startedAt) || Date.now(); } catch { return Date.now(); } })() };
   const tail = args.tail !== undefined ? Number(args.tail) : 0.75;
@@ -1266,7 +1287,7 @@ async function render(def, tourDir, outDir, args) {
   if (provider !== 'silent') log(`voice${used.length > 1 ? 's' : ''}: ${used.join(', ')}`);
   const timed = async s => {
     s.narrationSeconds = wavSeconds(s.wav) ?? await duration(s.wav);
-    s.seconds = s.narrationSeconds + (s.hold != null ? Number(s.hold) : tail); // "hold": this scene's pause after its narration
+    s.seconds = s.narrationSeconds + Math.max(s.hold != null ? Number(s.hold) : tail, look?.transitions ? Number(look.transitions.seconds) : 0); // "hold": the pause after its narration; a transition never eats into it
   };
   // A slide filled in from the run's results is spoken after the run (below), one at a time.
   const say = async s => {
@@ -1321,6 +1342,8 @@ async function render(def, tourDir, outDir, args) {
     s.notes = (t?.notes ?? []).map(n => ({ text: n.text, at: map(n.at) - t.start }));
     // The machine time it took is the earlier run's (this run didn't film it).
     if (t) { s.timing = { ...t, trim: trimPlan(t, oldTimings.trim ?? { mode: 'off' }) }; s.reused = true; }
+    // How that footage was filmed (the polished look draws the cursor only over footage without the page's dot).
+    s.viewport = oldTimings.viewport; s.renderedCursor = !!oldTimings.renderedCursor;
   };
   let recorded = false;
   // A tour of slides only has nothing to record: no browser, app or login.
@@ -1350,7 +1373,7 @@ async function render(def, tourDir, outDir, args) {
     }
     clockAt.recordStart = Date.now();
     let done;
-    try { done = await recordWith(def, tourDir, outDir, scenes, args, { carry, narration: voiced.then(() => narrationPlan(scenes)) }); } catch (e) { await settled(); throw e; }
+    try { done = await recordWith(def, tourDir, outDir, scenes, args, { carry, look, narration: voiced }); } catch (e) { await settled(); throw e; }
     clockAt.recordEnd = Date.now();
     if (done.partial) { await settled(); log(`partial run (${done.partial}): report written, no video rendered`); return { partial: true }; }
     recorded = true;
@@ -1362,8 +1385,9 @@ async function render(def, tourDir, outDir, args) {
     const v = def.video ?? {};
     const trim = args.noTrim ? { mode: 'off' } : { mode: v.trimWaits ?? 'cut', over: Number(v.trimWaitsOver ?? 1.5), speed: Number(v.speed ?? 4), leadIn: Number(v.leadIn ?? 0.3) };
     for (const t of timings) t.trim = trimPlan(t, trim);
-    // The old pipeline cuts a clip per scene first; the single graph (src/compose.mjs) reads the recording itself.
-    if (choice.legacy) await cutClips(path.join(outDir, 'recording.webm'), timings, clipsDir);
+    // The old pipeline and the polished look cut a clip per scene first; the single graph (src/compose.mjs) reads the
+    // recording itself: recording.mp4 (the screencast) or recording.webm (Playwright's video), as timings.json says.
+    if (choice.legacy || look) await cutClips(path.join(outDir, timingsDoc.recording ?? 'recording.webm'), timings, clipsDir);
     const trimmed = timings.map(t => ({ scene: t.id, seconds: +t.trim.saved.toFixed(2), windows: t.trim.windows.length })).filter(x => x.windows);
     fs.writeFileSync(timingsFile, JSON.stringify({ ...timingsDoc, trim: { ...trim, trimmed }, scenes: timings }, null, 2));
     if (trimmed.length) {
@@ -1374,6 +1398,7 @@ async function render(def, tourDir, outDir, args) {
       if (reused.has(s.id)) { await takeOld(s); continue; }
       const t = timings.find(x => x.id === s.id);
       if (t) s.timing = t;
+      s.viewport = timingsDoc.viewport; s.renderedCursor = !!timingsDoc.renderedCursor;
       s.mocked = !!t?.mocked;
       s.notes = (t?.notes ?? []).map(n => ({ text: n.text, at: t.trim.map(n.at) - t.start }));
     }
@@ -1400,6 +1425,8 @@ async function render(def, tourDir, outDir, args) {
     clockAt.postEnd = Date.now();
   }
 
+  if (look) return renderPolished({ def, tourDir, outDir, args, filmed, slides, clipsDir, cap, tls, clockAt, carry, reuse, L, look, choice });
+
   const final = videoName(outDir);
   const burnList = bar => [...(cap.mode === 'burn' ? ['captions.ass'] : []), ...(bar ? ['timeline.ass'] : [])];
   let segments = null, plan = null, encode = null;
@@ -1416,7 +1443,7 @@ async function render(def, tourDir, outDir, args) {
     if (codec === 'av1' && !(av1 = await media.hasEncoder('libsvtav1'))) { log('warning: --codec av1: this ffmpeg has no libsvtav1 (SVT-AV1), so the video is h264'); codec = 'h264'; }
     try { encode = media.encodeSettings({ size: choice.size, codec, av1 }); } catch (e) { throw new UsageError(e.message); }
     const { sceneLength } = await import('./compose.mjs');
-    const recording = path.join(outDir, 'recording.webm');
+    const recording = path.join(outDir, readJsonFile(path.join(outDir, 'timings.json'))?.recording ?? 'recording.webm');
     // What each scene shows: this run's footage (a window of the recording, its waits trimmed), an earlier run's
     // (reused, already trimmed), an existing clip (aft render), a slide, or a title card.
     const sourceOf = async s => {
@@ -1514,6 +1541,155 @@ async function render(def, tourDir, outDir, args) {
     if (p?.removed?.length) log(`intermediates: removed ${p.removed.length} file(s), ${megabytes(p.bytes ?? 0)} (--keep-intermediates keeps them)`);
   }
   return { video: file, seconds: +num(seconds), bytes, size, codec };
+}
+
+// ---- The look ("video.look"; AGENTS.md, Look) ----------------------------------------------------------------------
+
+/**
+ * Which look a render uses: --look, else the tour's (or platform's) video.look, else AFT_LOOK, else plain. Read
+ * here, cheaply, so a plain render never loads src/look.mjs; a bad value is a usage error before anything is spoken.
+ */
+function lookName(def, args) {
+  const [where, v] = args.look !== undefined ? ['--look', args.look] : def.video?.look !== undefined ? ['video.look', def.video.look]
+    : process.env.AFT_LOOK ? ['AFT_LOOK', process.env.AFT_LOOK] : ['', 'plain'];
+  if (!['plain', 'polished'].includes(v)) throw new UsageError(`${where}: expected plain or polished, not ${JSON.stringify(v)}`);
+  return v;
+}
+
+/**
+ * The polished look's settings (src/look.mjs lookSettings), with video.music resolved against the tour's folder;
+ * { L: null, look: null } for the plain look. Bad values are usage errors, a missing music file a config error.
+ */
+async function lookFor(def, tourDir, args) {
+  if (lookName(def, args) !== 'polished') return { L: null, look: null };
+  let L;
+  try { L = await import('./look.mjs'); } catch (e) {
+    // A checkout without the look's builders: the default falls back to plain; asking for polished is an error.
+    if (e.code !== 'ERR_MODULE_NOT_FOUND' || !/look\.mjs/.test(e.message) || args.look !== undefined || def.video?.look !== undefined || process.env.AFT_LOOK) throw e;
+    log('look: plain (src/look.mjs is not in this checkout)');
+    return { L: null, look: null };
+  }
+  let look;
+  try { look = L.lookSettings(def.video ?? {}, args); } catch (e) { throw new UsageError(e.message); }
+  if (look.look !== 'polished') return { L: null, look: null };
+  if (look.music) {
+    const file = path.resolve(tourDir, look.music.file);
+    if (!fs.existsSync(file)) throw new ConfigError(`video.music: ${file} not found (it is relative to the tour; --no-music leaves it out)`);
+    look = { ...look, music: { ...look.music, file } };
+  }
+  const on = [look.zoom && `zoom ${look.zoom.max}×`, look.cursor && 'cursor', look.frame && 'frame',
+    look.transitions && `${look.transitions.kind} ${look.transitions.seconds}s`, look.pushIn && 'push-in', look.cards && 'cards',
+    look.loudness && `${look.loudness.I} LUFS`, look.music && `music ${path.basename(look.music.file)}`, look.chapters && 'chapters'].filter(Boolean);
+  log(`look: polished (${on.join(', ') || 'every feature off'}; --look plain for the plain video)`);
+  return { L, look };
+}
+
+/**
+ * The polished video, from the narrated scenes (and, after a recording, the clips and their event logs): a title card
+ * before the first scene and an end card after a recording; each browser scene's footage zoomed on its actions and
+ * framed; one overlay (look.ass: the cursor, click ripples, key chips); crossfades, whose overlap moves the captions,
+ * the timeline and the chapters; music and loudness in the one final encode. The executors are src/render.mjs's.
+ */
+async function renderPolished({ def, tourDir, outDir, args, filmed, slides, clipsDir, cap, tls, clockAt, carry, reuse, L, look, choice = {} }) {
+  const R = await import('./render.mjs');
+  const size = [1920, 1080];
+  const recorded = !!(args.record && def.needsBrowser !== false);
+  // Cards are minimal slides (slides.mjs's blocks), with silent audio: the title from the story, the end from the report.
+  const reportFile = path.join(outDir, 'report.json');
+  const report = recorded && fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf8')) : null;
+  const made = look.cards ? L.cardScenes({ story: def.story ?? null, app: def.platform ?? null, report, cards: look.cards }) : {};
+  const title = made.title ?? null, end = recorded ? made.end ?? null : null;
+  const cards = [title, end].filter(Boolean);
+  let drawn = { files: {}, frames: {} };
+  if (cards.length) {
+    try { drawn = await renderSlides(cards, { outDir, dir: tourDir, style: def.slides, log, total: filmed.length }); } catch (e) {
+      throw new Failure('tooling', `couldn't draw the title and end cards: ${e.message}`);
+    }
+    for (const c of cards) { c.wav = path.join(outDir, `${c.id}.wav`); R.writeSilentWav(c.wav, c.seconds); c.narrationSeconds = 0; }
+  }
+  const all = [...(title ? [title] : []), ...filmed, ...(end ? [end] : [])];
+
+  // Each recorded browser scene: its events in clip time and its zoom plan. The cursor is drawn only over footage
+  // filmed without the page's own dot (timings.json renderedCursor; a reused scene: the earlier run's).
+  const footage = new Map();
+  for (const s of filmed) {
+    if (s.slide || !s.timing || !fs.existsSync(path.join(clipsDir, `${s.id}.mp4`))) continue;
+    const viewport = s.viewport ?? def.viewport ?? { width: 1440, height: 810 };
+    const clipSeconds = s.timing.end - s.timing.start - (s.timing.trim?.saved ?? 0);
+    const p = L.scenePlan({ timing: s.timing, length: Math.max(clipSeconds, s.seconds), clipSeconds, viewport, settings: look, zoom: s.zoom !== false });
+    footage.set(s.id, { ...p, viewport, cursor: !!(look.cursor && s.renderedCursor) });
+  }
+  const layout = look.frame && footage.size ? L.frameLayout(look.frame, size, [...footage.values()][0].viewport) : null;
+  const assets = layout ? await R.makeFrameAssets(layout, L.frameColors(look.frame, def.slides ?? {}), outDir, look.frame.shadow) : null;
+
+  const segments = [];
+  for (const s of all) {
+    const f = footage.get(s.id);
+    const seg = await R.muxPolished({ scene: s, clip: s.slide || s.card ? null : path.join(clipsDir, `${s.id}.mp4`),
+      image: slides.files[s.id] ?? drawn.files[s.id], frames: slides.frames?.[s.id] ?? drawn.frames?.[s.id], outDir, size,
+      ...(f ? { footage: { plan: f.plan, layout, assets, rect: L.footageRect(layout, f.viewport, size) } } : {}) });
+    segments.push(seg);
+  }
+  // Transitions overlap the scenes: from here on every time (captions, overlay, timeline, chapters) is in the joined video.
+  const x = L.xfadePlan(segments.map(g => g.length), look.transitions ? Number(look.transitions.seconds) : 0);
+  all.forEach((s, k) => { s.start = x.starts[k]; s.length = x.effective[k]; });
+  clockAt.finalStart = Date.now();
+
+  const ass = [];
+  const overlay = all.filter(s => footage.has(s.id)).map(s => {
+    const f = footage.get(s.id);
+    return { start: s.start, length: s.length, events: f.events, plan: f.plan, viewport: f.viewport, cursor: f.cursor };
+  });
+  // The cursor and ripples over footage filmed without the page's dot; key chips over any footage.
+  const overlayText = L.overlayAss({ scenes: overlay, settings: look, layout, size, ...(def.slides?.accent ? { accent: def.slides.accent } : {}) });
+  if (overlayText) {
+    fs.writeFileSync(path.join(outDir, 'look.ass'), overlayText, 'utf8');
+    ass.push('look.ass');
+  }
+  let vtt = null;
+  if (cap.mode !== 'off') {
+    // Cards say nothing: their empty cues are left out.
+    const cues = videoCues(all.map(s => ({ id: s.id, length: s.length, mocked: s.mocked, notes: s.notes,
+      words: s.card ? [] : timeWords(spokenText(s.narration), t => spokenText(t, def.pronounce), s.words, s.narrationSeconds) })), cap)
+      .filter(c => c.note || c.lines.length || !String(c.id).startsWith('card-'));
+    vtt = cap.mode === 'burn' ? 'captions.vtt' : videoName(outDir, 'vtt');
+    writeVtt(cues, path.join(outDir, vtt));
+    if (cap.mode === 'burn') {
+      writeAss(cues, path.join(outDir, 'captions.ass'), cap);
+      ass.push('captions.ass');
+      log(`captions: burned in (${cap.preset !== 'classic' ? `${cap.preset}, ` : ''}${cap.maxCharsPerLine} characters × ${cap.maxLines} lines${cap.maxWords ? `, ${cap.maxWords} words` : ''}${cap.highlight !== 'off' ? `, highlight: ${cap.highlight}` : ''})`);
+    } else if (cap.mode !== 'soft' && cap.highlight !== 'off') log('captions: highlight only shows when they are burned in (--captions burn)');
+  }
+  const timeline = filmed.some(s => s.timing) ? timelineOf({ args, outDir, filmed: all, clockAt, settings: tls, carry, reuse }) : null;
+  const bar = !!(tls.bar && timeline);
+  if (tls.bar && !timeline) log('timeline: no browser footage in this video, so no bar');
+  if (bar) {
+    const { labels } = writeTimelineAss(timeline, path.join(outDir, 'timeline.ass'), tls);
+    ass.push('timeline.ass');
+    log(`timeline: bar burned in (${tls.include.join(', ')}; ${labels} skip label(s))`);
+  }
+  let chaptersFile = null;
+  if (look.chapters) {
+    fs.writeFileSync(path.join(outDir, 'chapters.txt'), L.chaptersMetadata(all.map(s => ({ title: s.title || s.id, start: s.start, end: s.start + s.length }))), 'utf8');
+    chaptersFile = 'chapters.txt';
+  }
+  const final = videoName(outDir), joined = cap.mode === 'soft' ? 'joined.mp4' : final;
+  // The final file's size and codec (--size, --codec), as the single graph encodes it.
+  let encode = null;
+  try { encode = media.encodeSettings({ size: choice.size, codec: choice.codec === 'av1' && await media.hasEncoder('libsvtav1') ? 'av1' : 'h264', av1: choice.codec === 'av1' && await media.hasEncoder('libsvtav1') }); } catch (e) { throw new UsageError(e.message); }
+  await R.joinPolished({ segments, outDir, output: joined, look, ass, chaptersFile, encode,
+    music: look.music ? { file: look.music.file, volume: look.music.volume, duck: look.music.duck } : null });
+  if (cap.mode === 'soft') {
+    await embedCaptions(joined, vtt, final, outDir);
+    fs.rmSync(path.join(outDir, joined), { force: true });
+  }
+  const file = path.join(outDir, final);
+  if (timeline) writeTimeline(outDir, timeline, tls, { bar, finalSeconds: (Date.now() - clockAt.finalStart) / 1000 });
+  const seconds = await duration(file);
+  console.log(`Done: ${file}  (${num(seconds)} s, polished, ${encode.size} ${encode.codec})`);
+  // clips/ stay: the polished look's --reuse takes them (as the legacy pipeline's).
+  if (!args.keepIntermediates) { const { pruneIntermediates } = await import('./intermediates.mjs'); pruneIntermediates(outDir, { legacy: true, log }); }
+  return { video: file, seconds: +num(seconds) };
 }
 
 /** Adds how much of each scene's waiting was trimmed to report.json ("trimmed") and report.md. */
