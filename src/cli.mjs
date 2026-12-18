@@ -1537,8 +1537,7 @@ async function render(def, tourDir, outDir, args) {
   // pipeline made them, since its reuse takes them): --keep-intermediates keeps them. Never after a failure.
   if (!args.keepIntermediates) {
     const { pruneIntermediates } = await import('./intermediates.mjs');
-    const p = pruneIntermediates(outDir, { legacy: choice.legacy, log });
-    if (p?.removed?.length) log(`intermediates: removed ${p.removed.length} file(s), ${megabytes(p.bytes ?? 0)} (--keep-intermediates keeps them)`);
+    pruneIntermediates(outDir, { legacy: choice.legacy, log }); // it logs what it removed
   }
   return { video: file, seconds: +num(seconds), bytes, size, codec };
 }
