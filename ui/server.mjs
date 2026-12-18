@@ -342,7 +342,7 @@ function runDetail(id) {
 
 // ---- jobs: CLI child processes, output streamed over SSE ----
 const jobs = new Map();
-const ALLOWED = new Set(['validate', 'render', 'run', 'doctor', 'generate', 'platform', 'login', 'session', 'snapshot', 'locate', 'try-step', 'export', 'import', 'suggest-fix', 'cleanup', 'reset', 'stage', 'converse', 'retell', 'audiences']);
+const ALLOWED = new Set(['validate', 'render', 'run', 'doctor', 'generate', 'platform', 'login', 'session', 'snapshot', 'locate', 'try-step', 'export', 'import', 'suggest-fix', 'cleanup', 'reset', 'stage', 'converse', 'retell', 'audiences', 'make', 'heal']);
 // import only reads files the UI saved itself (POST /api/upload-export), each in its own folder under out/.imports/
 const importsDir = path.join(outDir, '.imports');
 function startJob(args, { command = [cli, ...args, '--json'] } = {}) {
@@ -467,6 +467,25 @@ function serveFile(req, res, file) {
   }
   res.writeHead(200, { 'content-type': type, 'accept-ranges': 'bytes', 'content-length': st.size, 'cache-control': 'no-store' });
   fs.createReadStream(file).pipe(res);
+}
+
+// ---- make (aft make): <run>/make.json, written by the command on every phase change ----
+/** make.json plus where it is: runDir (absolute) and run (out/-relative, the run page's id). */
+const makeView = (doc, d) => ({ ...doc, runDir: d, run: path.relative(outDir, d).split(path.sep).join('/') });
+/** The newest make.json under out/<name>/<run>/ (by modification time), or null. */
+function latestMake() {
+  let best = null, bestT = -1;
+  if (!isDir(outDir)) return null;
+  for (const name of fs.readdirSync(outDir)) {
+    if (name.startsWith('.')) continue;
+    const base = path.join(outDir, name);
+    if (!isDir(base)) continue;
+    for (const run of fs.readdirSync(base)) {
+      const f = path.join(base, run, 'make.json');
+      try { const t = fs.statSync(f).mtimeMs; if (t > bestT) { best = f; bestT = t; } } catch { /* not a make run */ }
+    }
+  }
+  return best;
 }
 
 // ---- routes ----
@@ -642,6 +661,16 @@ async function api(req, res, url) {
     if (!f || !f.startsWith(outDir + path.sep)) return send(res, 403, { error: 'only conversations under out/' });
     const c = readJson(f);
     return c ? send(res, 200, { ...c, runDir: path.dirname(f) }) : send(res, 404, { error: 'no conversation there' });
+  }
+  if (m === 'GET' && p === '/api/make') {   // a ticket-to-video run's progress and result (aft make): out/**/make.json
+    const d = within(root, q('run'));
+    if (!d || !d.startsWith(outDir + path.sep) || d.startsWith(path.join(outDir, '.trash') + path.sep)) return send(res, 403, { error: 'only run folders under out/' });
+    const doc = readJson(path.join(d, 'make.json'));
+    return doc ? send(res, 200, makeView(doc, d)) : send(res, 404, { error: 'no make.json there' });
+  }
+  if (m === 'GET' && p === '/api/make/latest') {   // the newest out/<name>/<run>/make.json
+    const f = latestMake(), doc = f && readJson(f);
+    return doc ? send(res, 200, makeView(doc, path.dirname(f))) : send(res, 404, { error: 'no make runs yet' });
   }
   if (p === '/api/tour') {   // generated tours in run folders (out/**/tour.json)
     const rel = q('path'), f = within(root, rel);

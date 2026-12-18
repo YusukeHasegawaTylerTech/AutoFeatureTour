@@ -86,6 +86,35 @@ describe('findings, decisions and the verdict', () => {
     const good = review({ raw: raw(), steps: [{ ...bad, ok: true }], criteria: crit, passed: true });
     assert.equal(good.findings[0].kind, 'issue-gone'); assert.equal(good.verdict, 'needs-review');
   });
+  test('a healed target is an open finding with its id and the command that applies it', () => {
+    const healed = { from: { role: 'button', name: 'Save' }, to: { testId: 'save' }, via: 'fingerprint:testId' };
+    const steps = [check({ verify: { role: 'status' }, text: 'Saved' }), { scene: 'scene-01', step: 3, scriptStep: 2, action: 'click', kind: 'action', spec: { click: healed.from }, ok: true, healed }];
+    const r = review({ raw: raw(), steps, criteria: crit, passed: true });
+    const f = r.findings.find(x => x.kind === 'heal');
+    assert.equal(f.id, 'heal|scene-01|2');
+    assert.equal(f.detail, 'aft heal <run> --apply');
+    assert.deepEqual(f.healed, healed);
+    assert.equal(r.verdict, 'needs-review');
+    const ok = review({ raw: raw({ review: { decisions: [{ finding: 'heal|scene-01|2', decision: 'script', note: 'applied' }] } }), steps, criteria: crit, passed: true });
+    assert.equal(ok.verdict, 'passed');
+  });
+  test('assumptions: an ambiguous criterion stays open; the other rules read as accepted; a person decides over them', () => {
+    const steps = [check({ verify: { role: 'status' }, text: 'Saved' })];
+    const a1 = { id: 'a1', kind: 'criterion-ambiguous', text: 'AC1 "quickly": how fast?', answer: 'within the page load', rule: 'the literal reading', criterion: 1, scene: 'scene-01', by: 'autopilot' };
+    const a2 = { id: 'a2', kind: 'role', text: 'Which role?', answer: 'clerk', rule: 'the platform default role', by: 'autopilot' };
+    const open = review({ raw: raw({ review: { assumptions: [a1, a2] } }), steps, criteria: crit, passed: true });
+    const ids = open.findings.filter(f => f.kind === 'assumption').map(f => f.id);
+    assert.deepEqual(ids, ['assume|a1', 'assume|a2']);
+    assert.equal(open.findings.find(f => f.id === 'assume|a1').decision, undefined);
+    assert.deepEqual(open.findings.find(f => f.id === 'assume|a1').criteria, ['1']);
+    assert.deepEqual(open.findings.find(f => f.id === 'assume|a2').decision, { decision: 'accept', implied: true, by: 'autopilot' });
+    assert.equal(open.verdict, 'needs-review');
+    const roleOnly = review({ raw: raw({ review: { assumptions: [a2] } }), steps, criteria: crit, passed: true });
+    assert.equal(roleOnly.verdict, 'passed');
+    const overruled = review({ raw: raw({ review: { assumptions: [a1, a2], decisions: [{ finding: 'assume|a1', decision: 'accept' }, { finding: 'assume|a2', decision: 'script', note: 'wrong role' }] } }), steps, criteria: crit, passed: true });
+    assert.equal(overruled.findings.find(f => f.id === 'assume|a2').decision.decision, 'script', 'an explicit decision wins');
+    assert.equal(overruled.verdict, 'passed');
+  });
   test('verdict precedence', () => {
     assert.equal(verdict({ passed: true, findings: [] }), 'passed');
     assert.equal(verdict({ passed: true, findings: [{ kind: 'mock', decision: { decision: 'workaround' } }] }), 'passed-with-issues');

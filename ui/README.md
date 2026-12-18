@@ -27,6 +27,13 @@ then opens the UI in an Edge/Chrome app window. A server started that way (`--ex
 - **Start page help**: what's missing, briefly, from the same check (cached per tab), with 🔧 SET UP THIS COMPUTER to
   the Setup page; test data that earlier runs left behind (not a live or kept stage's) with 🧹 CLEAN UP NOW
   (`aft cleanup <run>` each); with no apps yet, a three-step welcome instead of an empty page.
+- **Ticket or story → MAKE VIDEO** (the start page's box, `ui/public/make.js`): a Jira key, an issue URL or pasted
+  story text, with the app's address and Publish (a comment on the issue) as options. It starts `aft make` as a job
+  (`POST /api/jobs` `["make", …]`: a key or URL as the argument, story text as `--text`), reads the run folder from the
+  job's `make: run folder <path>` line and follows `GET /api/make?run=<run folder under out/>` (make.json, schema
+  `aft-make/1`; `GET /api/make/latest` is the newest): the phase (exploring, repair round 2/4, recording…), then the
+  result card with the video, the verdict, what it assumed, the blocker and its screenshot when blocked, and the
+  posted comment's link. Only folders under out/ are served.
 - **NEW APP** asks how people sign in: a username and password (the sign-in page form), a company sign-in (SSO/MFA:
   OPEN THE SIGN-IN WINDOW runs `aft login --manual`, I'M SIGNED IN sends it Enter through `POST /api/jobs/<id>/enter`;
   login.json keeps no steps, so an expired sign-in shows 🔑 SIGN IN AGAIN), or none. An address that doesn't look like

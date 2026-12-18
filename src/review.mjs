@@ -128,6 +128,10 @@ export function findings({ raw, steps, firings = [], mocks = [], evidence: ev = 
     const a = s.action ?? actionOf(s.spec);
     const target = s.spec ? s.spec[a] : s.error;
     const where = `${sceneId(s.scene)} step ${s.scriptStep ?? s.step}`;
+    // A target the run healed (src/locators.mjs): the run went on, but the tour still names the old target.
+    if (s.healed) add({ id: `heal|${sceneId(s.scene)}|${s.scriptStep ?? s.step}`, kind: 'heal', scene: sceneId(s.scene), step: s.step, scriptStep: s.scriptStep ?? s.step,
+      title: `${where}${s.from ? ` (in ${s.from})` : ''}: target healed ${JSON.stringify(s.healed.from)} → ${JSON.stringify(s.healed.to)} (${s.healed.via})`,
+      detail: 'aft heal <run> --apply', healed: s.healed, from: s.from ?? null });
     // A step marked as a known app issue: failing is expected (amber); passing means the issue may be fixed.
     if (s.knownIssue) {
       const k = s.knownIssue, about = [k.note, k.ticket].filter(Boolean).join(' · ');
@@ -160,11 +164,20 @@ export function findings({ raw, steps, firings = [], mocks = [], evidence: ev = 
       detail: `${x.undoError ?? 'its undo did not run'}. aft cleanup <run folder> tries again (see ledger.json).` });
   for (const p of pinSuggestions(raw, steps)) add(p);
   for (const m of mocks) add({ id: `mock|${m.pattern}`, kind: 'mock', title: `simulated data: ${m.pattern} was answered by a mock`, detail: `status ${m.status ?? 200}` });
+  // What an automatic generation (aft make) assumed. The reading of an ambiguous criterion stays open for a person;
+  // the other answers follow fixed rules and read as accepted unless someone decides otherwise.
+  for (const a of raw?.review?.assumptions ?? []) {
+    if (!a?.id) continue;
+    add({ id: `assume|${a.id}`, kind: 'assumption', ...(a.scene ? { scene: a.scene } : {}), ...(a.criterion != null ? { criteria: [String(a.criterion)] } : {}),
+      title: `assumed (${a.kind}): ${String(a.text ?? '').slice(0, 120)} → ${String(a.answer ?? '').slice(0, 120)}`, detail: a.rule ?? '', assumption: a,
+      ...(a.kind === 'criterion-ambiguous' ? {} : { decision: { decision: 'accept', implied: true, by: a.by ?? 'autopilot' } }) });
+  }
   if (passed && complete) for (const [name, r] of issues) if (!firings.some(f => f.name === name))
     add({ id: `gone|${name}`, kind: 'issue-gone', title: `app issue "${name}" did not occur: it may be fixed`, detail: `${[r.issue.note, r.issue.ticket].filter(Boolean).join(' · ')}. Remove the workaround if so.` });
 
   const decided = new Map((raw?.review?.decisions ?? []).map(d => [d.finding, d]));
-  for (const f of out) if (!f.decision && decided.has(f.id)) f.decision = decided.get(f.id);
+  // An explicit decision wins over an implied one for an assumption (a person disagreed with the rule's answer).
+  for (const f of out) if (decided.has(f.id) && (!f.decision || (f.kind === 'assumption' && f.decision.implied))) f.decision = decided.get(f.id);
   return out;
 }
 

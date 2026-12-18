@@ -75,15 +75,16 @@ function proposalProblems(p) {
   return check('tour', doc);
 }
 
-export async function suggestFix({ runDir, finding, outDir, model }) {
+/** One proposal for a failure finding. ask: the model call ({ system, input, schema, cwd, model } → the answer), Claude by default (tests and aft make inject it). */
+export async function suggestFix({ runDir, finding, outDir, model, ask = claude }) {
   const ev = evidenceFor(runDir, finding);
   if (ev.finding.kind !== 'failure') throw new Error(`AI fix is for failures; "${finding}" is a ${ev.finding.kind} finding`);
   fs.writeFileSync(path.join(outDir, 'suggest-fix.input.json'), JSON.stringify(ev.input, null, 2));
-  let out = await claude({ system: SYSTEM, input: JSON.stringify(ev.input, null, 1), schema: SCHEMA, cwd: outDir, model });
+  let out = await ask({ system: SYSTEM, input: JSON.stringify(ev.input, null, 1), schema: SCHEMA, cwd: outDir, model });
   let problems = proposalProblems(out);
   if (problems.length) {
     // One retry with the problems, then give up on the invalid part rather than return something that can't load.
-    out = await claude({ system: SYSTEM, input: JSON.stringify({ ...ev.input, previousAnswer: out, problems }, null, 1), schema: SCHEMA, cwd: outDir, model });
+    out = await ask({ system: SYSTEM, input: JSON.stringify({ ...ev.input, previousAnswer: out, problems }, null, 1), schema: SCHEMA, cwd: outDir, model });
     problems = proposalProblems(out);
     if (problems.length) { delete out.step; delete out.workaround; out.explanation = `${out.explanation} (The proposed change didn't match the step format: ${problems.slice(0, 3).join('; ')})`; }
   }

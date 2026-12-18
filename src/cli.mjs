@@ -15,6 +15,14 @@
 //   aft converse <run> [--say "…"] [--answer q3=Approve ...] | --record N [--after-step J] | --steps [--drop-last] | --stop
 //                | --accept p1 | --reject p1 | --finish [--force] | --end [--keep]    continue it (no flag: its state)
 //   aft all      --story <file|text> --base-url <url> [--llm claude]   generate → validate → run, one run folder
+//   aft make     <KEY|jira url|story file|-> [--text "<story>"] [--app <url>] [--platform p] [--target env] [--role r]
+//                [--publish] [--rounds 4] [--max-turns 6] [--look …] [--audience …] [--size …] [--speech …] [--voice …]
+//                                                    ticket → video, nobody at the keyboard (src/make.mjs): the story (Jira:
+//                                                    JIRA_BASE_URL / JIRA_EMAIL / JIRA_TOKEN), its platform (found, or made from
+//                                                    --app), a conversation answered by rules, repair rounds, then aft run;
+//                                                    blocked: a slides video of what failed (exit: its class); make.json
+//                                                    (aft-make/1) at every phase; --publish: a comment on the issue
+//   aft heal     <run folder> [--apply]              the targets a run healed (<tour>.locators.json); --apply writes them into the tour
 //   aft render   <tour>  [--record]                   narration over slides, clips or title cards, or a recording
 //   aft run|render|validate <tour.json> --bookends | --no-bookends   standard slides from the story around the tour: title +
 //                                                    criteria first, results + closing last (default: the tour's or
@@ -474,7 +482,8 @@ function endRun(r, status, extra = {}) {
   if (!r.dir.startsWith(r.base)) return; // --out elsewhere: no shared index
   // One short appended line per run; latest.json is written to a unique temp name and renamed over the old one.
   fs.appendFileSync(path.join(r.base, 'runs.jsonl'), JSON.stringify({ dir: path.basename(r.dir), command: r.info.command, status, at: r.info.finishedAt, ...extra }) + '\n');
-  if (status === 'done') {
+  // `aft make` records into a run folder of its own (which wrote latest.json): it points at the video, not at make's.
+  if (status === 'done' && r.info.command !== 'make') {
     const tmp = path.join(r.base, `.latest-${process.pid}-${Date.now()}.json`);
     fs.writeFileSync(tmp, JSON.stringify({ dir: r.dir, command: r.info.command, at: r.info.finishedAt, ...extra }, null, 2));
     fs.renameSync(tmp, path.join(r.base, 'latest.json'));
@@ -1747,10 +1756,31 @@ function conversationDeps(runDir, conv, args) {
     const vj = path.join(out, 'validation.json');
     const v = fs.existsSync(vj) ? JSON.parse(fs.readFileSync(vj, 'utf8')) : null;
     if (!v) throw Object.assign(new Error(`validate didn't finish: ${doc?.error?.message ?? 'no validation.json'}`), { failure: doc?.class });
-    return { blocking: v.blocking, report: v.report, runDir: out };
+    return { blocking: v.blocking, report: v.report, review: v.review ?? null, runDir: out };
   };
-  return { ask, stage: conversationStage(runDir, conv, args), validate: validateDraft, log: text => log(text) };
+  // suggest-fix (src/fix.mjs) for the repair loop; tests: AFT_FAKE_FIX, a JSON file with its outputs, served in order.
+  const fakeFix = process.env.AFT_FAKE_FIX;
+  const fixAsk = fakeFix
+    ? async () => {
+      const outputs = JSON.parse(fs.readFileSync(fakeFix, 'utf8'));
+      const n = conv.fakeFix = (conv.fakeFix ?? 0) + 1;
+      return outputs[n - 1] ?? { diagnosis: 'unsure', explanation: '(no more scripted fixes)' };
+    }
+    : undefined;
+  const fix = ({ runDir: dir, finding, outDir }) => suggestFix({ runDir: dir, finding, outDir, model: args.model, ...(fixAsk ? { ask: fixAsk } : {}) });
+  return { ask, stage: conversationStage(runDir, conv, args), validate: validateDraft, suggestFix: fix, log: text => log(text) };
 }
+
+/** Discovery for aft make: the app's screens as the platform's role sees them (null if it fails: the agent explores without). */
+async function discoverApp(runDir, args) {
+  const url = targetUrl(args);
+  if (!url) return null;
+  return discover({ url, outDir: runDir, maxPages: Number(args.maxPages ?? 8), include: args.include, exclude: args.exclude, ...loginStepsFor(args) })
+    .catch(e => { log(`discovery failed (${e.message.split('\n')[0]}); the agent explores without an inventory`); return null; });
+}
+
+/** What src/make.mjs gets from the CLI. */
+const makeHelpers = () => ({ withRun, conversationDeps, commands, appSettings, toolRoot, log, UsageError, Failure, PRODUCTION, json, envOf, discoverApp, platformParts });
 
 /** One command at a time on a conversation: a lock file with the pid. */
 function lockConversation(runDir) {
@@ -1994,6 +2024,19 @@ const commands = {
     const runs = await forAudiences({ ...args, record: true, name: args.name ?? undefined }, r.tour, (def, dir, n, a) => withRun(n, a, 'run',
       out => withFindings(def, out, 'recorded', () => render(def, dir, out, a))));
     return { ...generated, ...runs };
+  },
+
+  /** Ticket → video (src/make.mjs): story, platform, sign-in, autopilot conversation, repair, record, --publish. */
+  async make(args) {
+    const { runMake } = await import('./make.mjs');
+    try { return await runMake(args, makeHelpers()); } catch (e) { if (e.data) lastData = e.data; throw e; }
+  },
+
+  /** The targets a run healed (src/heal.mjs); --apply writes them into the tour. */
+  async heal(args) {
+    const { runHeal } = await import('./make.mjs');
+    if (args._[1]) lastRunDir = path.resolve(args._[1]);
+    return runHeal(args, makeHelpers());
   },
 
   async discover(args) {

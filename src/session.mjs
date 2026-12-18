@@ -21,7 +21,7 @@ import { makeLogin, materialize, secretsOf, startServices } from './declarative.
 import { expandSteps } from './platform.mjs';
 import { stopProcess, Tour } from './recorder.mjs';
 import { Capture } from './capture.mjs';
-import { candidates, runSteps, settle, shown, StepError, suggest } from './steps.mjs';
+import { candidates, runSteps, scope, settle, shown, StepError, suggest } from './steps.mjs';
 import { scrub } from './triage.mjs';
 import { sleep } from './util.mjs';
 import { newCallId } from './daemon-calls.mjs';
@@ -169,22 +169,27 @@ export class Session {
  * match count and visible count, the one a step would use, and (when nothing or several match) the closest names.
  */
 export async function locate(page, target) {
-  const cands = candidates(page, target);
+  // The same search a step makes (resolve() in steps.mjs): inside its frame / within first, then each strategy in
+  // order; with "nth", the first strategy whose nth match is visible.
+  let root = page, inner = target;
+  try { ({ root, target: inner } = await scope(page, target, { timeout: 1000 })); } catch { root = null; }
+  const cands = root ? candidates(root, inner) : [];
+  const nth = typeof inner === 'object' && inner ? inner.nth : undefined;
   const strategies = [];
   let chosen = null;
   for (const loc of cands) {
     const count = await loc.count().catch(() => 0);
     const visible = [];
     for (let i = 0; i < Math.min(count, 20); i++) if (await loc.nth(i).isVisible().catch(() => false)) visible.push(i);
+    if (nth !== undefined && nth >= 20 && count > nth && await loc.nth(nth).isVisible().catch(() => false)) visible.push(nth);
     strategies.push({ strategy: loc.how, count, visible: visible.length });
-    if (!chosen && visible.length) chosen = { strategy: loc.how, loc, visible };
+    if (!chosen && (nth !== undefined ? visible.includes(nth) : visible.length)) chosen = { strategy: loc.how, loc, visible };
   }
   const describe = async (loc, i) => loc.nth(i).evaluate(el => ({
     tag: el.tagName.toLowerCase(), role: el.getAttribute('role'), id: el.id || null, name: el.getAttribute('aria-label') ?? el.getAttribute('name') ?? null, placeholder: el.getAttribute('placeholder'),
     text: (el.innerText ?? el.value ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) || null,
     box: (r => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }))(el.getBoundingClientRect()),
   })).catch(() => null);
-  const nth = typeof target === 'object' ? target.nth : undefined;
   const matches = chosen ? (await Promise.all(chosen.visible.slice(0, 10).map(i => describe(chosen.loc, i)))).map((m, k) => ({ index: chosen.visible[k], ...m })) : [];
   const resolved = !!chosen && (nth === undefined || chosen.visible.includes(nth));
   return {

@@ -137,13 +137,13 @@ export class Jobs {
   constructor({ policy, cli = process.env.AFT_MCP_CLI ?? path.join(policy.root, 'src', 'cli.mjs'), keep = 200 } = {}) {
     this.policy = policy; this.cli = cli; this.keep = keep; this.map = new Map();
   }
-  start(argv, { user, tool } = {}) {
+  start(argv, { user, tool, env: extraEnv = {} } = {}) {
     const id = `j-${crypto.randomBytes(4).toString('hex')}`;
     const job = { id, tool, argv, user, startedAt: new Date().toISOString(), lines: [], lineCount: 0, runDir: null, done: false, result: null,
       exitCode: null, listeners: new Set() };
     this.map.set(id, job);
     this.prune();
-    const env = { ...process.env, MSYS_NO_PATHCONV: '1', FORCE_COLOR: '0', NO_COLOR: '1', ...(user ? { AFT_MCP_USER: user } : {}) };
+    const env = { ...process.env, MSYS_NO_PATHCONV: '1', FORCE_COLOR: '0', NO_COLOR: '1', ...(user ? { AFT_MCP_USER: user } : {}), ...extraEnv };
     delete env.AFT_MCP_TOKEN;   // the server's own credential never reaches a run (or its hooks)
     const child = spawn(process.execPath, [this.cli, ...argv, '--json'], { cwd: this.policy.root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     job.child = child;
@@ -258,7 +258,7 @@ function jobResult(ctx, job, { extra } = {}) {
   const doc = { job: job.id, ok: !!r.ok, exitCode: r.exitCode ?? job.exitCode, class: r.class ?? null,
     ...(job.runDir ? { runDir: relOf(ctx.policy, job.runDir) } : {}), ...(r.error ? { error: r.error } : {}), data: r.data ?? null };
   const content = [];
-  if (job.runDir && isDir(job.runDir) && (r.data?.video || !r.ok || ['run', 'render', 'validate', 'generate', 'export', 'stage'].includes(job.argv[0]))) {
+  if (job.runDir && isDir(job.runDir) && (r.data?.video || !r.ok || ['run', 'render', 'validate', 'generate', 'export', 'stage', 'make'].includes(job.argv[0]))) {
     doc.files = runFiles(ctx, job.runDir);
     if (!r.ok && fs.existsSync(path.join(job.runDir, 'report.json'))) {
       const s = runSummary(ctx, job.runDir);
@@ -316,11 +316,13 @@ const scenesArg = v => (Array.isArray(v) ? v.join(',') : (v == null ? undefined 
 const speakerFlags = (argv, a) => { flag(argv, 'audience', audienceArg(a.audience)); flag(argv, 'voice-for', voiceForArg(a.voiceFor)); return argv; };
 const audienceProp = S.any('Who the video is for: an audience name ("sales") or several ("sales,engineering", or a list), one video each; aft_list kind=audiences lists them');
 const voiceForProp = S.any('Voices for named roles that scenes use as "voice": "@role": { "customer": "Guy" } or "narrator=Jenny,customer=Guy"');
+/** aft_make's story: a Jira key or an issue URL is passed as is; anything else is the story's text. */
+export const storyRef = s => /^[A-Z][A-Z0-9]+-\d+$/.test(s) || (/^https?:\/\/\S+$/.test(s) && /\/browse\/[A-Z][A-Z0-9]+-\d+|[?&]selectedIssue=[A-Z][A-Z0-9]+-\d+/.test(s));
 const clampWait = (w, d) => Math.min(600, Math.max(0, Number.isFinite(Number(w)) ? Number(w) : d));
 
 /** Runs a CLI command as a job and answers with its result, or its id once `wait` runs out. */
-async function cliTool(ctx, argv, { tool, wait = 45, extra } = {}) {
-  const job = ctx.jobs.start(argv, { user: ctx.user, tool });
+async function cliTool(ctx, argv, { tool, wait = 45, extra, env } = {}) {
+  const job = ctx.jobs.start(argv, { user: ctx.user, tool, ...(env ? { env } : {}) });
   ctx.job = job;
   await ctx.jobs.wait(job, clampWait(wait, 45), ctx.progress);
   return jobResult(ctx, job, { extra });
@@ -351,7 +353,7 @@ function listTours(ctx, { platform } = {}) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const f = path.join(d, e.name);
       if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'source') walk(f, depth + 1);
-      else if (/\.tour\.(json|mjs)$/.test(e.name)) {
+      else if (/\.tour\.(json|mjs)$/.test(e.name) && !/\.locators\.json$/.test(e.name)) {   // never <tour>.locators.json (healing fingerprints)
         const t = e.name.endsWith('.json') ? readJson(f) : null;
         found.push({ path: relOf(ctx.policy, f), name: t?.name ?? e.name.replace(/\.tour\.(json|mjs)$/, ''), platform: t?.platform ?? null,
           story: t?.story?.id ?? null, scenes: t?.scenes?.length ?? null, style: t?.style ?? null, modified: fs.statSync(f).mtime.toISOString() });
@@ -619,6 +621,46 @@ export function tools() {
     return cliTool(ctx, argv, { tool: 'aft_run', wait: a.wait });
   }, { required: ['tour'], openWorld: true });
 
+  def('aft_make', 'Ticket → video with nobody at the keyboard: reads the story (a Jira key or URL, or the story text you already have), finds or makes its platform, explores the live app with rules answering the questions, repairs failing steps (never weakening a check), and records the video in a run folder of its own. Blocked (a check that fails, an app error, steps it could not fix): a slides video of what failed, and the blocker\'s class as the result. make.json in its run folder has the phase as it goes. publish posts a comment on the issue (verdict, criteria, the video or a link): only when asked.', {
+    story: S.str('A Jira key ("RMS-6795"), an issue URL, or the story text itself (id and title, description, "Acceptance criteria:" list)'),
+    app: S.str('The app\'s URL, when no platform has it yet (a platform is made from it)'),
+    platform: appProps.platform, target: appProps.target, role: appProps.role,
+    publish: S.bool('Post the result on the Jira issue (a comment with the verdict and criteria; the video attached, or its signed link). Never posts without it'),
+    rounds: S.int('Repair rounds (default 4)', { minimum: 1, maximum: 10 }), maxTurns: S.int('Agent turns while exploring (default 6)', { minimum: 1, maximum: 20 }),
+    look: S.str('Passed to aft run as --look'), audience: S.str('Passed to aft run as --audience'), size: S.str('Passed to aft run as --size'),
+    speech: S.str('sapi, piper or silent', { enum: ['sapi', 'piper', 'silent'] }), voice: S.str('A narrator'),
+    wait: waitProp,
+  }, (a, ctx) => {
+    const story = typeof a.story === 'string' ? a.story.trim() : '';
+    if (!story) throw new ToolError('give story: a Jira key, an issue URL, or the story text');
+    refuseProduction(ctx.policy, { platform: a.platform, target: a.target });
+    const argv = ['make'];
+    if (storyRef(story)) argv.push(story);
+    else if (story.length <= 16000) argv.push('--text', story);
+    else {   // too long for a command line (Windows: 32K): a file the CLI reads like any story file
+      const dir = path.join(ctx.policy.root, 'out', '.mcp', 'stories');
+      fs.mkdirSync(dir, { recursive: true });
+      const f = path.join(dir, `${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${safeUser(ctx.user)}-${crypto.randomBytes(3).toString('hex')}.md`);
+      fs.writeFileSync(f, story);
+      argv.push(f);
+    }
+    flag(argv, 'app', a.app); flag(argv, 'platform', a.platform); flag(argv, 'target', a.target); flag(argv, 'role', a.role); flag(argv, 'publish', a.publish === true);
+    for (const [k, f] of [['rounds', 'rounds'], ['maxTurns', 'max-turns'], ['look', 'look'], ['audience', 'audience'], ['size', 'size'], ['speech', 'speech'], ['voice', 'voice']]) flag(argv, f, a[k]);
+    if (ctx.policy.remote) argv.push('--headless');
+    // On the HTTP server a published comment links the video: the child signs it the way this server signs links.
+    const probe = ctx.fileRef(path.join(ctx.policy.root, 'out', 'x'));
+    const env = probe?.url ? { AFT_MCP_PUBLIC_URL: probe.url.slice(0, probe.url.indexOf('/files/')), AFT_MCP_ROOT: ctx.policy.root } : undefined;
+    return cliTool(ctx, argv, { tool: 'aft_make', wait: a.wait, env,
+      extra: doc => (doc.data?.recordRun && isDir(doc.data.recordRun) ? { recordFiles: runFiles(ctx, doc.data.recordRun) } : {}) });
+  }, { required: ['story'], openWorld: true });
+
+  def('aft_heal', 'The targets a run healed (a label changed; the stored fingerprint or the closest same-role name found it), each with its place in the tour. apply writes them into the tour (never into a fragment: it says which one to edit).', {
+    run: S.str('A run or validate folder'), apply: S.bool('Write the healed targets into the tour'),
+  }, (a, ctx) => {
+    if (a.apply && ctx.policy.remote && !ctx.policy.allowCode) throw new ToolError('apply writes the tour on the server, refused here (no --allow-code): read the plan, then aft_write the tour');
+    return cliTool(ctx, flag(['heal', resolvePath(ctx.policy, a.run, { what: 'run folder' })], 'apply', a.apply), { tool: 'aft_heal', wait: 60 });
+  }, { required: ['run'] });
+
   def('aft_render', 'Narration over slides, clips or title cards, no browser: a preview of a tour, or the video of a deck of slides. slidesOnly: just the slide pictures (slides/index.html), in seconds.', {
     tour: tourProp, slidesOnly: S.bool('Only draw the slides'),
     speech: S.str('sapi, piper or silent', { enum: ['sapi', 'piper', 'silent'] }), voice: S.str('A narrator'), rate: S.int('-10..10', { minimum: -10, maximum: 10 }),
@@ -844,6 +886,7 @@ export function createServer({ policy, jobs = new Jobs({ policy }), audit = null
       result = { content: [text(`error: ${e.message}`)], isError: true };
     }
     if (audit) audit({ time: new Date(started).toISOString(), user: ctx.user, tool: name, args: redact(args ?? {}), ms: Date.now() - started,
+      ...(args?.publish === true ? { publish: true } : {}),   // a post to a Jira issue on someone's behalf: always visible in the audit
       ok: !result.isError, ...(cctx.job ? { job: cctx.job.id, class: cctx.job.result?.class ?? (cctx.job.done ? null : 'running'), runDir: cctx.job.runDir } : {}) });
     return result;
   }

@@ -43,6 +43,16 @@ SVT-AV1). After a video is made the run folder keeps the video, its captions, th
 `--reuse` takes); `--keep-intermediates` keeps everything that made it. The Playwright trace is kept only when a run
 fails (`trace-failed.zip`; `--trace always` keeps one every time).
 
+Or straight from a Jira ticket, with nobody at the keyboard (`JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN` in `.env`):
+
+```
+aft make RMS-6795 --app https://qa.example.com/
+```
+
+It finds (or sets up) the app's platform, lets Claude explore the app with rules answering its questions, repairs
+failing steps without ever weakening a check, and records the video; if it is blocked, you get a short video of what
+failed instead. `--publish` posts the result on the ticket. See "Ticket to video" in [AGENTS.md](AGENTS.md).
+
 ## Learn more
 
 - `aft --help` lists every command.

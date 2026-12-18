@@ -203,3 +203,21 @@ details.raw pre { margin-top: 6px; max-height: 200px; }
 .setup-error { margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: #fde7e5; color: #b3261e; font-size: 15px; }
 .setup-error pre { white-space: pre-wrap; font-size: 12px; color: inherit; max-height: 220px; overflow: auto; }
 @media (prefers-color-scheme: dark) { .setup-row.bad { border-color: #6b2620; } .setup-row.warn { border-color: #5a4a1a; } .setup-error { background: #4a1714; color: #ffb3ab; } }
+
+/* The start page's ticket-or-story box (make.js) */
+.make-card { background: var(--card); border: 4px solid #2fb34a; border-radius: 22px; padding: 22px 26px; margin: 10px 0 20px; box-shadow: 0 6px 0 var(--line); max-width: 900px; }
+.make-title { font-size: 24px; font-weight: 900; margin-bottom: 14px; }
+.make-field { display: flex; flex-direction: column; gap: 6px; font-size: 17px; font-weight: 800; margin-bottom: 14px; }
+.make-field textarea, .make-field input { font: inherit; font-size: 18px; font-weight: 500; padding: 12px 16px; border-radius: 14px; border: 3px solid var(--line); background: var(--bg); color: var(--fg); resize: vertical; }
+.make-field textarea:focus, .make-field input:focus { outline: none; border-color: #2f7fe0; }
+.make-check { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+.make-check input { width: 20px; height: 20px; }
+#make-status { margin-top: 18px; }
+.make-result video { width: 100%; border-radius: 14px; background: #000; margin: 6px 0 12px; }
+.make-shot { max-width: 100%; border-radius: 12px; border: 3px solid var(--line); margin: 6px 0 12px; }
+.make-sub { font-size: 18px; font-weight: 800; margin: 10px 0 6px; }
+.make-assumed { margin: 0 0 10px; padding-left: 22px; font-size: 16px; line-height: 1.5; }
+.make-assumed .arrow { color: var(--muted); }
+.make-log { margin-top: 14px; font-size: 14px; }
+.make-log summary { cursor: pointer; color: var(--muted); font-weight: 700; }
+.make-log pre { max-height: 260px; overflow: auto; white-space: pre-wrap; background: var(--bg); padding: 10px; border-radius: 10px; }

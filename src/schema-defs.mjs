@@ -502,6 +502,11 @@ const scene = obj('One scene: narration over the steps that show it.', {
 const story = obj('The user story the tour verifies.', {
   id: str('Ticket id, e.g. TODO-202 (used in the run folder name).'), title: str('Story title.'), description: str('Story text.'),
   acceptanceCriteria: { type: 'array', items: { type: 'string' }, description: 'Numbered from 1 in scenes\' "criteria".' }, text: str('The story as pasted.'),
+  project: { type: ['string', 'null'], description: 'The ticket\'s project key (Jira "RMS"): matched to a platform\'s "projects".' },
+  source: obj('Where the story came from (aft make).', {
+    kind: { enum: ['jira', 'file', 'stdin', 'text'], description: 'jira: fetched by key; file, stdin or text: given as text.' },
+    key: str('The ticket key (RMS-6795).'), url: str('The ticket\'s URL.'), file: str('The story file.'),
+  }, { required: ['kind'] }),
 });
 
 const PLATFORM_ONLY = { baseUrl: environment.properties.baseUrl, environments: { type: 'object', additionalProperties: environment, description: 'Stand-alone tours only.' },
@@ -515,8 +520,16 @@ const decision = obj('A decision about one finding of a run of this story (made 
   note: str('Why.'), ticket: str('Where it is tracked.'), at: str('When (ISO date).'), by: str('Who proposed it, when not the person ("ai": an accepted AI fix).'),
   workaround: str('The story workaround this decision added (undoing the decision removes it).'), knownIssue: bool('This decision marked the step "knownIssue" (undoing it removes that).'),
 }, { required: ['finding', 'decision'] });
+const QUESTION_TYPES = ['choose-target', 'criterion-ambiguous', 'missing-data', 'role', 'blocked', 'confirm-destructive', 'record-this', 'free-text'];
+const assumption = obj('A question the autopilot answered by rule instead of a person (aft make): what it assumed, so a person can check it.', {
+  id: str('a1, a2, …'), kind: { enum: QUESTION_TYPES, description: 'The type of question it answered.' },
+  text: str('The question.'), answer: str('The answer it took.'), rule: str('The rule that gave the answer.'),
+  criterion: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: 'The acceptance criterion it is about (1-based).' },
+  scene: { type: 'integer', description: 'The scene it is about (1-based).' }, by: { const: 'autopilot' },
+}, { required: ['id', 'kind', 'text', 'answer', 'rule'] });
 const review = obj('The review of this story\'s runs: decisions about findings, carried over to every later run (they change how a result is read, never how the run executes).', {
   decisions: { type: 'array', items: decision, description: 'One per finding.' },
+  assumptions: { type: 'array', items: assumption, description: 'What the autopilot assumed while writing the tour (aft make); criterion-ambiguous ones stay open findings until a person decides.' },
 });
 
 export const SCHEMAS = {
@@ -555,6 +568,7 @@ export const SCHEMAS = {
     type: 'object', additionalProperties: false,
     properties: { ...$schemaProp, comment: str('A note for people.'), ready, errors, appErrors, ignore: appErrors.properties.ignore, mask, pronounce, viewport, slides: slideStyle, bookends, voice: str('The default narrator for the tours of this platform (aft voices lists them).'), rate: num('Default speaking rate, -10 to 10.', { minimum: -10, maximum: 10 }),
       ignoreHTTPSErrors: bool('Accept self-signed certificates.'), startPath: str('Where sessions and discovery start (default /).'),
+      projects: { type: 'array', items: { type: 'string' }, description: 'Ticket project keys of this app (Jira "RMS"): aft make picks this platform for their tickets.' },
       discover: obj('Discovery hints.', { paths: { type: 'array', items: { type: 'string' }, description: 'Extra paths to crawl.' } }),
       concurrency, timeouts, retries: num('Retries for actions that time out (default 1).'), trace, video, workarounds, audiences, voices: voiceRolesDef, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
   }),
@@ -595,16 +609,19 @@ export const SCHEMAS = {
   conversation: file('conversation', 'AutoFeatureTour conversation (out/<story>/<run>/conversation.json)', 'The state of "generate as a conversation": the turns, the questions and answers, the per-scene state. The draft tour is tour.json next to it.', {
     type: 'object', required: ['schema', 'state', 'turns', 'scenes'],
     properties: {
-      schema: { const: 'aft-conversation/1' }, name: str('The tour name (the story id).'), story, platform: str('The platform.'), env: { type: ['string', 'null'] }, role: { type: ['string', 'null'] },
+      schema: { const: 'aft-conversation/1' }, name: str('The tour name (the story id).'), story: { ...story, additionalProperties: true }, platform: str('The platform.'), env: { type: ['string', 'null'] }, role: { type: ['string', 'null'] },
       style: { type: ['string', 'null'] }, stageName: str('The stage the probes run on (stage-conv-…).'), headless: bool('Started with --headless: later turns stage headless too (unless --headed).'), claudeSessionId: { type: ['string', 'null'], description: 'The Claude session resumed each turn.' },
       state: { enum: ['exploring', 'waiting', 'recording', 'done', 'failed'], description: 'waiting: on the person (questions, or nothing more to probe); done: the agent has nothing left (finished: true once --finish wrote the tour).' },
       finished: bool('--finish validated the draft and wrote the tour; the stage was ended.'), error: str('Why the last turn failed.'),
-      turns: { type: 'array', items: obj('One turn.', { who: { enum: ['agent', 'person', 'tool'] }, at: str('When.'), text: str('The message.'),
+      turns: { type: 'array', items: obj('One turn.', { who: { enum: ['agent', 'person', 'tool', 'autopilot'], description: 'autopilot: answers given by rule (aft make), not by a person.' }, at: str('When.'), text: str('The message.'),
         questions: { type: 'array', items: { type: 'string' } }, answers: { type: 'object' }, probes: { type: 'array', items: { type: 'object' } },
         sceneUpdates: { type: 'array' }, proposals: { type: 'array', items: { type: 'string' } }, recorded: { type: 'object' }, validation: { type: 'object' }, probesDropped: num('Probes asked for after the budget ran out.') }, { required: ['who', 'text'], additionalProperties: true }) },
-      questions: { type: 'array', items: obj('A question to the person.', { id: str('q1, q2, …'), type: { enum: ['choose-target', 'criterion-ambiguous', 'missing-data', 'role', 'blocked', 'confirm-destructive', 'record-this', 'free-text'] },
+      questions: { type: 'array', items: obj('A question to the person.', { id: str('q1, q2, …'), type: { enum: QUESTION_TYPES },
         text: str('The question.'), scene: num('The scene it is about.'), options: { type: 'array', items: { type: 'object' } }, evidence: str('What the agent saw.'), open: bool('Not answered yet.'), answer: str('The answer.') }, { required: ['id', 'type', 'text'], additionalProperties: true }) },
-      decisions: { type: 'array', items: { type: 'object' }, description: 'Every answer, in order.' },
+      decisions: { type: 'array', items: obj('An answer.', { question: str('The question id.'), type: { enum: QUESTION_TYPES }, text: str('The question.'), answer: str('The answer.'), at: str('When.'),
+        by: { enum: ['person', 'autopilot'], description: 'Who answered (default: the person).' }, rule: str('autopilot: the rule that gave the answer.') }, { additionalProperties: true }), description: 'Every answer, in order.' },
+      autopilot: bool('Answered by rules instead of a person (aft make).'),
+      assumptions: { type: 'array', items: assumption, description: 'What the autopilot assumed (copied to the tour\'s review.assumptions).' },
       proposals: { type: 'array', items: obj('A change that belongs to the review, applied only if accepted.', { id: str('p1, …'), kind: { enum: ['workaround', 'decision'] }, status: { enum: ['proposed', 'accepted', 'rejected'] }, why: str('Why.') }, { required: ['id', 'kind', 'status'], additionalProperties: true }) },
       budget: obj('Probe budget.', { probes: num('Used.'), limit: num('For the whole conversation.'), perTurn: num('Rounds per turn.') }),
       scenes: { type: 'array', items: obj('A scene of the draft, with its state.', { state: { enum: ['planned', 'explored', 'recorded', 'verified'] }, title: str('Title.'), todo: str('Work left on it, as the agent sees it.') }, { additionalProperties: true }) },

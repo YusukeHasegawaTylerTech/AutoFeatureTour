@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><title>Names</title>
+<style>body{font:16px sans-serif;margin:40px}</style></head>
+<body>
+<h1>Names</h1>
+<label>Name <input id="name"></label> <button id="save">Save</button>
+<p id="out" role="status"></p>
+<script>
+  // ?variant=old: the page as it was when the agent explored it (aft make's e2e tests): the field's id was "who" and
+  // saving always said "Saved Bob". The tour is validated against the page without it.
+  const old = location.search.includes('variant=old');
+  if (old) document.getElementById('name').id = 'who';
+  document.getElementById('save').onclick = () => {
+    const v = document.querySelector('input').value;
+    document.getElementById('out').textContent = 'Saved ' + (old ? 'Bob' : v);
+  };
+</script>
+</body></html>

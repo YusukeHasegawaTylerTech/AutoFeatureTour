@@ -1,0 +1,8 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Heal fixture</title></head>
+<body>
+  <h1>Orders</h1>
+  <label for="note">Note</label> <input id="note">
+  <button data-testid="save-order" onclick="document.getElementById('out').textContent = 'Saved ' + document.getElementById('note').value">Store order</button>
+  <p role="status" data-testid="result" id="out"></p>
+</body></html>
