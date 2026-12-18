@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { num, run, which } from './util.mjs';
@@ -204,4 +205,91 @@ export async function burnCaptions(input, ass, output, cwd) {
 export async function embedCaptions(input, vtt, output, cwd) {
   await run('ffmpeg', ['-y', '-v', 'error', '-i', input, '-i', vtt, '-map', '0', '-map', '1', '-c', 'copy', '-c:s', 'mov_text',
     '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'default', '-movflags', '+faststart', output], { cwd });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Encode settings and loudness for the single-pass compose (src/compose.mjs). The functions above are the
+// --legacy-render path and stay as they were.
+
+/**
+ * Output sizes ("video.size", --size): picture, quality and audio rate. decimate: frozen frames (narration over a still
+ * page, slides) are dropped and the file is variable frame rate, so they cost almost nothing.
+ */
+export const SIZES = {
+  small: { width: 1280, height: 720, crf: 26, audioKbps: 48, decimate: true },
+  balanced: { width: 1920, height: 1080, crf: 23, audioKbps: 64, decimate: true },
+  archive: { width: 1920, height: 1080, crf: 18, audioKbps: 128, decimate: false },
+};
+export const CODECS = ['h264', 'av1'];
+
+let encoders = null;
+/** Whether this ffmpeg has an encoder (e.g. libsvtav1), from `ffmpeg -hide_banner -encoders`; asked once per process. */
+export async function hasEncoder(name) {
+  encoders ??= run('ffmpeg', ['-hide_banner', '-encoders'], { capture: true })
+    .then(out => new Set(out.split(/\r?\n/).map(l => l.match(/^\s*[VAS][.A-Z]{5}\s+(\S+)/)?.[1]).filter(Boolean)))
+    .catch(() => new Set());
+  return (await encoders).has(name);
+}
+
+/**
+ * The encoder arguments for a size and codec. av1: whether libsvtav1 is there (hasEncoder); codec "av1" without it
+ * gives h264 (the caller warns). Throws on an unknown size or codec.
+ * Returns { size, codec, width, height, decimate, video: [ffmpeg args], audio: [ffmpeg args] }.
+ */
+export function encodeSettings({ size = 'balanced', codec = 'h264', av1 = false } = {}) {
+  const s = SIZES[size];
+  if (!s) throw new Error(`unknown size "${size}" (one of ${Object.keys(SIZES).join(', ')})`);
+  if (!CODECS.includes(codec)) throw new Error(`unknown codec "${codec}" (one of ${CODECS.join(', ')})`);
+  const useAv1 = codec === 'av1' && av1;
+  const threads = Number(process.env.AFT_FFMPEG_THREADS) > 0 ? ['-threads', String(Number(process.env.AFT_FFMPEG_THREADS))] : [];
+  const video = useAv1
+    ? ['-c:v', 'libsvtav1', '-preset', '8', '-crf', String(s.crf + 12), '-g', '300', '-pix_fmt', 'yuv420p']
+    : ['-c:v', 'libx264', '-preset', process.env.AFT_X264_PRESET || 'medium', '-tune', 'stillimage', '-crf', String(s.crf), '-g', '300', '-pix_fmt', 'yuv420p', ...threads];
+  const audio = ['-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', `${s.audioKbps}k`, '-ar', '48000', '-ac', '1'];
+  return { size, codec: useAv1 ? 'av1' : 'h264', width: s.width, height: s.height, decimate: s.decimate, video, audio };
+}
+
+/**
+ * The last loudnorm JSON block in ffmpeg's stderr (print_format=json) as numbers, or { silent: true } when the input
+ * is silence (input_i -inf, or below -70 LUFS). Throws if there is no such block.
+ */
+export function parseLoudnorm(stderr) {
+  const blocks = String(stderr).match(/\{[^{}]*"input_i"[^{}]*\}/g);
+  if (!blocks) throw new Error('loudnorm: no measurement in ffmpeg\'s output');
+  const j = JSON.parse(blocks.at(-1));
+  const n = v => (/^-?inf$/i.test(String(v).trim()) ? (String(v).trim().startsWith('-') ? -Infinity : Infinity) : Number(v));
+  const I = n(j.input_i);
+  if (!Number.isFinite(I) || I < -70) return { silent: true };
+  return { I, TP: n(j.input_tp), LRA: n(j.input_lra), thresh: n(j.input_thresh), offset: n(j.target_offset) };
+}
+
+/**
+ * loudnorm's first pass over the narration (the wavs one after another): { I, TP, LRA, thresh, offset }, or
+ * { silent: true } for silence (--speech silent). Throws if ffmpeg fails.
+ */
+export async function measureLoudness(wavs, { cwd, target = -16, tp = -1.5, lra = 11 } = {}) {
+  const list = [wavs].flat();
+  if (!list.length) return { silent: true };
+  const chain = list.map((_, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=mono[m${i}]`).join(';');
+  const filter = `${chain};${list.map((_, i) => `[m${i}]`).join('')}concat=n=${list.length}:v=0:a=1,loudnorm=I=${target}:TP=${tp}:LRA=${lra}:print_format=json[out]`;
+  const args = ['-hide_banner', '-nostats', ...list.flatMap(w => ['-i', w]), '-filter_complex', filter, '-map', '[out]', '-f', 'null', '-'];
+  const stderr = await new Promise((resolve, reject) => {
+    const proc = spawn('ffmpeg', args, { cwd, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    proc.stderr.on('data', d => { err += d; });
+    proc.on('error', reject);
+    proc.on('exit', code => (code === 0 ? resolve(err) : reject(new Error(`ffmpeg (loudness) exited with ${code}: ${err.trim().split(/\r?\n/).slice(-3).join(' | ')}`))));
+  });
+  return parseLoudnorm(stderr);
+}
+
+/**
+ * The narration's loudness filter: null for silence; single pass without a measurement; else loudnorm's linear
+ * second pass from measureLoudness. loudnorm works at 192 kHz, so it resamples back to 48 kHz.
+ */
+export function loudnormFilter(measured, { target = -16, tp = -1.5, lra = 11 } = {}) {
+  if (measured?.silent) return null;
+  const base = `loudnorm=I=${target}:TP=${tp}:LRA=${lra}`;
+  if (!measured) return `${base},aresample=48000`;
+  return `${base}:measured_I=${measured.I}:measured_TP=${measured.TP}:measured_LRA=${measured.LRA}:measured_thresh=${measured.thresh}:offset=${measured.offset}:linear=true,aresample=48000`;
 }
