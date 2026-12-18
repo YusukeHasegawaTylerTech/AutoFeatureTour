@@ -112,7 +112,7 @@ describe('standard slides end to end', e2e({ concurrency: 1, timeout: 900000 }),
   let first = null;
 
   test('aft run --bookends: four slides around the tour, results with ✓ △ ✓, a capture on the red button', async () => {
-    const r = await cli(['run', tourFile, '--bookends', '--speech', 'silent']);
+    const r = await cli(['run', tourFile, '--bookends', '--speech', 'silent', '--keep-intermediates']); // the scene wavs are checked below
     assert.equal(r.code, 0, r.stderr.slice(-3000));
     assert.equal(r.doc.ok, true);
     const run = r.doc.runDir;

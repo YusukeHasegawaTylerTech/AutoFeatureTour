@@ -598,6 +598,11 @@ export function tools() {
     fromStep: S.int('Steps before this run fast and unpaced', { minimum: 1 }), untilStep: S.int('Stop after this step (no video)', { minimum: 1 }),
     reset: S.bool('Run the environment\'s reset hooks first'), freshLogin: S.bool('Sign in again'), allowDraft: S.bool('Record a script with unresolved scenes'),
     bookends: S.bool('true: add title, criteria, results and closing slides from the story (--bookends); false: none (--no-bookends); unset: the tour\'s or platform\'s setting'),
+    size: S.str('The final file: small (720p, for chat and email), balanced (default, 1080p) or archive (1080p, highest quality)', { enum: ['small', 'balanced', 'archive'] }),
+    codec: S.str('h264 (default) or av1 (smaller; needs libsvtav1 on the server, else h264)', { enum: ['h264', 'av1'] }),
+    legacyRender: S.bool('The old clip-per-scene pipeline instead of one encode'),
+    keepIntermediates: S.bool('Keep the scene audio, raw recording and segments after a video is made'),
+    trace: S.str('The Playwright trace: on-failure (default: trace-failed.zip only when it fails), always (trace.zip), off', { enum: ['on-failure', 'always', 'off'] }),
     wait: waitProp,
   }, (a, ctx) => {
     const file = tourArg(ctx, a);
@@ -605,7 +610,8 @@ export function tools() {
     const argv = speakerFlags(appFlags(['run', file], a), a);
     for (const [k, f] of [['speech', 'speech'], ['voice', 'voice'], ['rate', 'rate'], ['captions', 'captions'], ['captionStyle', 'caption-style'], ['highlight', 'highlight'],
       ['noTrim', 'no-trim'], ['recordAgain', 'record-again'], ['fromScene', 'from-scene'], ['fromStep', 'from-step'], ['untilStep', 'until-step'],
-      ['reset', 'reset'], ['freshLogin', 'fresh-login'], ['allowDraft', 'allow-draft']]) flag(argv, f, a[k]);
+      ['reset', 'reset'], ['freshLogin', 'fresh-login'], ['allowDraft', 'allow-draft'],
+      ['size', 'size'], ['codec', 'codec'], ['legacyRender', 'legacy-render'], ['keepIntermediates', 'keep-intermediates'], ['trace', 'trace']]) flag(argv, f, a[k]);
     if (a.timeline === false) argv.push('--no-timeline'); else flag(argv, 'timeline', a.timeline);
     if (a.reuse) flag(argv, 'reuse', a.reuse === true ? true : resolvePath(ctx.policy, String(a.reuse), { what: 'run folder' }));
     if (a.fromStage) flag(argv, 'from-stage', a.fromStage);

@@ -15,7 +15,8 @@
 //   },                                          // already answering at healthUrl? it's used as is and never stopped
 //   "ready": { "busy": ".spinner, .loading", "stableMs": 1500, "timeout": 60000 },  // instead of network idle
 //   "appErrors": { "network": "fail", "console": "warn", "pageErrors": "warn", "ignore": ["/telemetry", "favicon"] },
-//   "trace": true,                               // false: no trace.zip (it holds full network traffic and DOM)
+//   "trace": true,                               // true / "on-failure" (default): trace-failed.zip only when the run fails;
+//                                                // "always": trace.zip on every run; false: none (it holds full network traffic and DOM)
 //   "login": { ..., "signedIn": "<css>", "checkPath": "/home", "maxAgeMinutes": 30 },  // re-login on expiry, off camera
 //   "retries": 1,                                // rule-based retries of action steps that time out (checks: never)
 //   "errors": { "selector": ".error-dialog", "text": "error|exception" },  // the app's error UI: a step showing it fails
@@ -49,7 +50,7 @@ import { Workarounds, workaroundProblems } from './workarounds.mjs';
 import { probe, startProcess, waitForHttp } from './recorder.mjs';
 import { acquire, appKey, dataClaims, leases, loginKey, registerService, slotClaims, withLease } from './leases.mjs';
 import { Failure } from './failures.mjs';
-import { fillArtifacts, runSteps, settle, StopRun } from './steps.mjs';
+import { fillArtifacts, notReachedEntries, runSteps, settle, StopRun } from './steps.mjs';
 import { freePort } from './util.mjs';
 import { isSlide, needsBrowser, resolveSlideUses, servePages, slideImage } from './slides.mjs';
 import { bookendScenes, templateTitle } from './slide-templates.mjs';
@@ -80,6 +81,15 @@ function fill(value, vars) {
   if (Array.isArray(value)) return value.map(v => fill(v, vars));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars)]));
   return value;
+}
+
+/**
+ * A dry run (collect mode) after a blocking failure: a scene that opens its own url starts afresh ('run'); one that
+ * would carry on from the broken page is 'not-reached' (its steps are reported as such, not run).
+ */
+export function sceneAfterBlock(scene, blocked) {
+  if (!blocked) return 'run';
+  return scene?.url ? 'run' : 'not-reached';
 }
 
 export function validate(cfg, file) {
@@ -416,7 +426,7 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot, bookends } = 
         // Every saved login in one browser: the tour's, then each other platform's (read again on each start, so a
         // login renewed partway through is used).
         const states = () => [login.state, ...Object.values(others).map(o => o.login.state)].filter(f => f && fs.existsSync(f));
-        const startOpts = { ignoreHTTPSErrors: cfg.ignoreHTTPSErrors || Object.values(others).some(o => o.cfg.ignoreHTTPSErrors), trace: cfg.trace !== false && !(stage && !stage.trace) };
+        const startOpts = { ignoreHTTPSErrors: cfg.ignoreHTTPSErrors || Object.values(others).some(o => o.cfg.ignoreHTTPSErrors), trace: (stage && !stage.trace) || cfg.trace === false || ctx.options?.trace === 'off' ? false : (ctx.options?.trace ?? cfg.trace ?? true) };
         Object.defineProperty(startOpts, 'storageState', { enumerable: true, get: () => {
           const files = states();
           if (carry && login.state && files[0] === login.state) files.shift(); // the stage's browser state stands in for the tour role's saved login
@@ -481,6 +491,17 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot, bookends } = 
             // range.step with range.scenes = n: scene n only up to that step of the script (fragments count as one).
             const cut = ctx.range?.step && ctx.range.scenes === written[i];
             const steps = cut ? (s.steps ?? []).filter((x, k) => (x.scriptStep ?? k + 1) <= ctx.range.step) : s.steps ?? [];
+            // A dry run after a blocking failure: start again from this scene's url, else it isn't reached.
+            if (opts.onError === 'collect' && t.blocked) {
+              if (sceneAfterBlock(s, t.blocked) === 'not-reached') {
+                const reason = `not reached: ${t.blocked.scene} failed and ${id} has no "url" to start from`;
+                if (ctx.report) (ctx.report.notReached ??= []).push(...notReachedEntries(steps, 0, { scene: id, reason }));
+                log(`${id} not reached (${steps.length} step${steps.length === 1 ? '' : 's'}): ${t.blocked.scene} failed and it has no "url"`);
+                ctx.progress?.();
+                continue;
+              }
+              t.blocked = null;
+            }
             const so = await on(s, id);
             if (s.url) await runSteps(t, [{ goto: s.url }], { ...so, unpaced: true, scene: `${id} (url)` });
             // Off camera: it runs and is checked like any scene, but it isn't filmed or narrated.

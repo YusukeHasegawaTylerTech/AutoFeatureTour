@@ -5,7 +5,9 @@
 //
 // The browser's state carries from scene to scene, so footage is reused only for the unchanged browser scenes at the
 // start, in order: from the first changed one on, everything is recorded again. Unchanged scenes before it still run
-// (the app has to reach that state), fast and unpaced (--from-step), and their old clips replace the new footage. When
+// (the app has to reach that state), fast and unpaced (--from-step), and their old footage replaces the new. A run's
+// footage is footage.mp4 with each scene's range in timings.json "footage" (one encode makes both: src/compose.mjs);
+// runs made before it, or with --legacy-render, have clips/<id>.mp4 instead (footageOf reads either). When
 // no browser scene changed, the browser isn't started at all: the run's checks are the earlier run's (said in the
 // report). Slides are always drawn and narrated afresh; they never need the browser.
 //
@@ -78,10 +80,31 @@ export function writeFingerprints(outDir, fp) {
 
 const readJson = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 
-/** A finished recording: run.json says done, and its clips and timings are there. */
+/**
+ * Where an earlier run's footage of a scene is: { file (absolute), start, end } in seconds, from footage.mp4 and the
+ * scene's range in timings.json "footage"; else that run's clips/<id>.mp4 (start 0, end null: the whole file, the caller
+ * reads its length); else null.
+ */
+export function footageOf(dir, sceneId) {
+  let timings = null;
+  try { timings = JSON.parse(fs.readFileSync(path.join(dir, 'timings.json'), 'utf8')); } catch { /* no timings: clips only */ }
+  const f = timings?.footage;
+  if (f?.file && Array.isArray(f.scenes)) {
+    const file = path.resolve(dir, f.file);
+    const r = f.scenes.find(x => x.id === sceneId);
+    if (r && fs.existsSync(file) && Number.isFinite(r.start) && Number.isFinite(r.end)) return { file, start: r.start, end: r.end };
+  }
+  const clip = path.join(dir, 'clips', `${sceneId}.mp4`);
+  return fs.existsSync(clip) ? { file: clip, start: 0, end: null } : null;
+}
+
+/** Whether a run folder holds any footage (footage.mp4 or clips/). */
+const hasFootage = dir => fs.existsSync(path.join(dir, 'footage.mp4')) || fs.existsSync(path.join(dir, 'clips'));
+
+/** A finished recording: run.json says done, and its footage and timings are there. */
 const usable = dir => {
   const info = readJson(path.join(dir, 'run.json'));
-  return info?.command === 'run' && info.status === 'done' && fs.existsSync(path.join(dir, 'timings.json')) && fs.existsSync(path.join(dir, 'clips'));
+  return info?.command === 'run' && info.status === 'done' && fs.existsSync(path.join(dir, 'timings.json')) && hasFootage(dir);
 };
 
 /** The run to reuse: the one given, else the newest finished recording beside this run (same tour name). */
@@ -89,7 +112,7 @@ export function findSource(given, outDir) {
   if (typeof given === 'string') {
     const dir = path.resolve(given);
     if (!fs.existsSync(dir)) throw new Error(`--reuse: no such run folder ${dir}`);
-    if (!usable(dir)) throw new Error(`--reuse: ${dir} isn't a finished recording (it needs run.json "done" from aft run, timings.json and clips/)`);
+    if (!usable(dir)) throw new Error(`--reuse: ${dir} isn't a finished recording (it needs run.json "done" from aft run, timings.json and its footage: footage.mp4 or clips/)`);
     return dir;
   }
   const base = path.dirname(outDir);
@@ -127,7 +150,7 @@ export function plan(fresh, old, dir, { force = [] } = {}) {
     const o = b[k];
     if (again.has(s.number)) { changed = `${s.id} was chosen to record again`; break; }
     if (!o || o.key !== s.key) { changed = `${s.id} changed`; break; }
-    if (s.filmed && !fs.existsSync(path.join(dir, 'clips', `${o.id}.mp4`))) { changed = `${s.id}: no clip for it in the earlier run`; break; }
+    if (s.filmed && !footageOf(dir, o.id)) { changed = `${s.id}: no footage for it in the earlier run`; break; }
     scenes.push({ id: s.id, from: o.id, filmed: s.filmed });
     steps += s.steps;
   }
@@ -147,7 +170,7 @@ export function preview(fresh, old, dir, { force = [], titles = [] } = {}) {
   let first = true;
   const scenes = fresh.scenes.filter(s => s.browser).map((s, k) => {
     const o = b[k];
-    const own = fresh.context === old.context && !!o && o.key === s.key && (!s.filmed || fs.existsSync(path.join(dir, 'clips', `${o.id}.mp4`)));
+    const own = fresh.context === old.context && !!o && o.key === s.key && (!s.filmed || !!footageOf(dir, o.id));
     let state = 'reuse', why = 'unchanged: its old footage';
     if (!reused.has(s.id)) {
       if (first) { state = 'record'; why = p.changed; first = false; }

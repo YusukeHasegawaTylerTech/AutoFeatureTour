@@ -240,8 +240,10 @@ describe('off camera', { concurrency: 1, timeout: 900000 }, () => {
       { title: 'Save', narration: 'We save a name.', url: '/ok', criteria: [2], steps: [{ fill: 'Name', text: 'Di' }, { wait: 2.5, camera: false }, { click: 'Save' }, { verify: '#out', text: 'Saved Di' }] },
     ] }, { command: 'run' });
     assert.equal(r.code, 0, r.log);
-    assert.ok(!fs.existsSync(path.join(r.runDir, 'clips', 'scene-01.mp4')), 'no clip for the off-camera scene');
-    assert.ok(fs.existsSync(path.join(r.runDir, 'clips', 'scene-02.mp4')));
+    const footage = readJson(path.join(r.runDir, 'timings.json')).footage;
+    assert.ok(!footage.scenes.some(s => s.id === 'scene-01'), 'no footage for the off-camera scene');
+    assert.ok(footage.scenes.some(s => s.id === 'scene-02'), JSON.stringify(footage));
+    assert.ok(fs.existsSync(path.join(r.runDir, footage.file)));
     assert.ok(!fs.existsSync(path.join(r.runDir, 'scene-01.wav')), 'no narration for it');
     const vtt = fs.readFileSync(findVideo(r.runDir, 'vtt'), 'utf8');
     assert.equal((vtt.match(/-->/g) ?? []).length, 1, vtt);

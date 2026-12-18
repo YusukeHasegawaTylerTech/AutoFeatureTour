@@ -170,3 +170,21 @@ test('video.captions and an audience\'s captions are the same definition', () =>
   const audience = t.audiences.additionalProperties;
   assert.deepEqual(Object.keys(audience.properties.captions.properties), Object.keys(t.video.properties.captions.properties));
 });
+
+test('video.size, video.codec and video.loudnorm; trace as a boolean or a mode (tour and platform)', () => {
+  const tour = extra => check('tour', { name: 't', scenes: [{ title: 's', narration: 'n' }], ...extra });
+  assert.deepEqual(tour({ video: { size: 'small', codec: 'av1', loudnorm: -14 } }), []);
+  assert.deepEqual(tour({ video: { size: 'archive', codec: 'h264', loudnorm: false } }), []);
+  assert.deepEqual(check('platform', { video: { size: 'balanced', loudnorm: -16 }, trace: 'on-failure' }), []);
+  const bad = tour({ video: { size: 'huge' } });
+  assert.equal(bad.length, 1, bad.join('\n'));
+  assert.match(bad[0], /^video\.size: expected one of "small", "balanced", "archive"$/);
+  assert.match(tour({ video: { codec: 'vp9' } })[0], /^video\.codec: expected one of "h264", "av1"$/);
+  assert.match(tour({ video: { loudnorm: true } })[0] ?? '', /^video\.loudnorm: /);
+  for (const v of [true, false, 'always', 'on-failure']) {
+    assert.deepEqual(tour({ trace: v }), [], `tour trace ${v}`);
+    assert.deepEqual(check('platform', { trace: v }), [], `platform trace ${v}`);
+  }
+  assert.match(tour({ trace: 'sometimes' })[0] ?? '', /^trace: /);
+  assert.match(check('platform', { trace: 'sometimes' })[0] ?? '', /^trace: /);
+});

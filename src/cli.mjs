@@ -99,6 +99,15 @@
 // --on-error fail|skip, --allow-draft (record a script that still has unresolved/empty scenes), --no-trim (keep long
 // waits in the video; see "video" in the tour/platform), --timeline [top|bottom] / --no-timeline [--timeline-include
 // generate,validate,setup,run,render] (a bar of machine time against video time along an edge; timeline.json always).
+// The final file: --size small|balanced|archive (720p CRF 26 for chat and email | 1080p CRF 23, the default | 1080p
+// CRF 18, every frame), --codec h264|av1 (av1: SVT-AV1 if ffmpeg has it, else h264), mono 48 kHz AAC narration
+// normalised to -16 LUFS ("video": { "size", "codec", "loudnorm" } in the tour or platform; the flag wins). One ffmpeg
+// encode makes it (src/compose.mjs) and footage.mp4 beside it (what --reuse takes); --legacy-render: the old
+// clip-per-scene pipeline (clips/, one more pass for burned captions). After a video is made, the run folder keeps
+// only what is worth keeping: scene wavs, recording.webm, segments and clips/ go (--keep-intermediates keeps them).
+// --trace on-failure|always|off: the Playwright trace only for a failed run (trace-failed.zip, the default), on every
+// run (trace.zip), or never (the tour's or platform's "trace" otherwise). validate: steps after a blocking failure in a
+// scene aren't run (validation.md "Not reached"); the next scene starts again from its "url".
 // Hand triage: --headed --pause (stop at the failure with the Playwright inspector), --until-step N / --from-step N
 // (scene steps counted across the tour; steps before --from-step run fast and unpaced), --zip (triage.zip).
 // Iterating on later scenes of a tour that creates data: aft run --from-stage [<name>] [--from-scene N] records only
@@ -149,7 +158,13 @@ import { doctor } from './doctor.mjs';
 import { claude, inventoryFor, plan, readStory, toScriptMarkdown } from './plan.mjs';
 import { applyAnswers, decideProposal, finish, newConversation, openQuestions, parseAnswers, readConversation, recordedSteps, saveConversation, startRecording, stopRecording, turn, view as conversationView, writeDraft } from './converse.mjs';
 import { Tour } from './recorder.mjs';
-import { burnCaptions, concat, cutClips, duration, embedCaptions, muxScene, requireFfmpeg, trimPlan } from './render.mjs';
+import { burnCaptions, concat, cutClips, duration, embedCaptions, muxScene, requireFfmpeg, trimPlan, wavSeconds, x264 } from './render.mjs';
+// The encode settings (SIZES, encodeSettings, hasEncoder, measureLoudness, loudnormFilter) and speakMany are used through
+// their module objects, and compose.mjs / intermediates.mjs are loaded when a render needs them, so this file loads (and
+// its pure helpers can be tested) on its own.
+import * as media from './render.mjs';
+import * as voices from './tts.mjs';
+import * as reuseFiles from './reuse.mjs';
 import { captionSettings, timeWords, videoCues, writeAss, writeVtt } from './captions.mjs';
 import { buildTimeline, earlierPhases, skipLabels, summaryLine as timeSummary, timelineSettings, writeTimelineAss } from './timeline.mjs';
 import { parseScript, spokenText } from './script.mjs';
@@ -174,7 +189,10 @@ const toolRoot = homeRoot;   // the data: platforms/, out/, auth/, .sessions/ (A
 const ENGINE = new Set(['_', 'record', 'noRecord', 'out', 'clips', 'voice', 'rate', 'tail', 'noCaptions', 'captions', 'captionStyle', 'captionWords', 'highlight', 'charsPerLine', 'captionLines', 'listVoices', 'speech', 'name',
   'prompt', 'story', 'llm', 'model', 'maxScenes', 'maxPages', 'tour', 'include', 'exclude', 'manual', 'baseUrl', 'script', 'style',
   'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude', 'noWait', 'waitTimeout', 'parallel', 'bookends', 'noBookends', 'template', 'after',
-  'audience', 'voiceFor', 'accept', 'scenes', 'say', 'noPlay', 'force', 'reuseFrom']);
+  'audience', 'voiceFor', 'accept', 'scenes', 'say', 'noPlay', 'force', 'reuseFrom',
+  // The final file (C3/C4): --size, --codec, --legacy-render, --keep-intermediates. --trace is NOT here: it reaches the
+  // tour as ctx.options.trace (src/declarative.mjs).
+  'size', 'codec', 'legacyRender', 'keepIntermediates']);
 const safeName = s => String(s).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'tour';
 
 /** A spike's write-up in the standard form (src/findings.mjs); `aft scratch --from findings.md` makes the deck from it. */
@@ -363,8 +381,45 @@ async function generateExplainer(args) {
   });
 }
 
-class UsageError extends Error {}
+export class UsageError extends Error {}
 class UnreachableError extends Error {}
+
+// ---- The final file: size, codec, loudness, trace ------------------------------------------------------------------
+
+export const SIZE_CHOICES = ['small', 'balanced', 'archive'];
+export const CODEC_CHOICES = ['h264', 'av1'];
+export const TRACE_CHOICES = ['always', 'on-failure', 'off'];
+
+/**
+ * --size, --codec and --trace, checked before anything runs (a UsageError lists the choices). A bare --trace is
+ * "always". Returns args (trace normalised).
+ */
+export function checkVideoFlags(args) {
+  const one = (flag, v, choices) => {
+    if (v !== undefined && !choices.includes(v)) throw new UsageError(`--${flag} takes ${choices.join(', ')} (got ${v === true ? 'no value' : `"${v}"`})`);
+  };
+  if (args.trace === true) args.trace = 'always';
+  one('size', args.size, SIZE_CHOICES);
+  one('codec', args.codec, CODEC_CHOICES);
+  one('trace', args.trace, TRACE_CHOICES);
+  return args;
+}
+
+/**
+ * How the final file is made: the flag, else the tour's "video", else the platform's (def.video holds both, the tour's
+ * keys winning). { size, codec, loudnorm: LUFS | false, legacy }.
+ */
+export function videoChoice(args, video = {}) {
+  checkVideoFlags(args);
+  const size = args.size ?? video?.size ?? 'balanced', codec = args.codec ?? video?.codec ?? 'h264';
+  if (!SIZE_CHOICES.includes(size)) throw new UsageError(`"video.size" takes ${SIZE_CHOICES.join(', ')} (got "${size}")`);
+  if (!CODEC_CHOICES.includes(codec)) throw new UsageError(`"video.codec" takes ${CODEC_CHOICES.join(', ')} (got "${codec}")`);
+  const loudnorm = video?.loudnorm === false ? false : Number(video?.loudnorm ?? -16);
+  if (loudnorm !== false && !Number.isFinite(loudnorm)) throw new UsageError(`"video.loudnorm" takes a loudness in LUFS (e.g. -16) or false (got "${video.loudnorm}")`);
+  return { size, codec, loudnorm, legacy: !!args.legacyRender };
+}
+
+const megabytes = bytes => `${(bytes / 1e6).toFixed(1)} MB`;
 
 /** KEY=value lines from ./.env (else the data folder's .env) into process.env, without overriding variables that are already set. */
 function loadDotEnv(file = path.resolve('.env')) {
@@ -477,9 +532,18 @@ async function onSignal(signal) {
   await Promise.race([work, sleep(45000)]);
   process.exit(130);
 }
-process.on('SIGINT', () => onSignal('SIGINT'));
-process.on('SIGTERM', () => onSignal('SIGTERM'));
-if (process.platform === 'win32') process.on('SIGBREAK', () => onSignal('SIGBREAK'));
+/**
+ * Run as the CLI (node src/cli.mjs, the aft bin, a child of the UI or MCP server), not imported for its helpers (a
+ * test): only then does it take the signals and run main(). When in doubt, it is the CLI.
+ */
+const isMain = (() => {
+  try { return !process.argv[1] || fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return true; }
+})();
+if (isMain) {
+  process.on('SIGINT', () => onSignal('SIGINT'));
+  process.on('SIGTERM', () => onSignal('SIGTERM'));
+  if (process.platform === 'win32') process.on('SIGBREAK', () => onSignal('SIGBREAK'));
+}
 
 // ---- Loading tours -----------------------------------------------------------------------------------------------
 
@@ -518,6 +582,7 @@ async function loadTour(file, args, { templates = 'fail' } = {}) {
     def.pronounce = { ...p.platform.pronounce, ...def.pronounce };
     for (const k of ['voice', 'rate', 'viewport', 'mask']) def[k] ??= p.platform[k];
     def.slides = { ...p.platform.slides, ...def.slides }; // the platform's slide look (a team theme), the tour's on top
+    if (p.platform.video || def.video) def.video = { ...p.platform.video, ...def.video }; // size, codec, loudnorm, trimming…
   }
   return { def, dir: path.dirname(abs) };
 }
@@ -719,18 +784,23 @@ function writeScript(outDir, scenes) {
   fs.writeFileSync(path.join(outDir, 'script.md'), scenes.map(s => `## ${s.number}. ${s.title}\n\n${s.offCamera ? '(off camera: runs and is checked, not filmed)' : s.pending ? '(a slide filled in from the run\'s results: its narration is written after the run)' : s.narration}\n`).join('\n'));
 }
 
+/** The browser's narration plan: only the recorded scenes (slides are drawn, not recorded). */
+const narrationPlan = scenes => scenes.filter(s => !s.offCamera && !s.slide).map(s => ({ id: s.id, seconds: s.recordSeconds ?? s.seconds ?? estimateSeconds(s.narration) }));
+
+/**
+ * extra.narration: the plan, or a promise of it (the voice is still being made while the app starts and signs in;
+ * Tour.scene waits for it before the first paced scene).
+ */
 function newTour(def, outDir, scenes, args, extra = {}) {
-  // Slides are drawn, not recorded: the browser's narration plan has only the recorded scenes.
-  return new Tour({ outDir, viewport: def.viewport, mask: def.mask, headless: !args.headed,
-    narration: scenes.filter(s => !s.offCamera && !s.slide).map(s => ({ id: s.id, seconds: s.recordSeconds ?? s.seconds ?? estimateSeconds(s.narration) })), ...extra });
+  return new Tour({ outDir, viewport: def.viewport, mask: def.mask, headless: !args.headed, ...extra, narration: extra.narration ?? narrationPlan(scenes) });
 }
 
 /** The run in progress, so a signal handler can still finalize its report and bundle. */
 let active = null;
 
-async function recordWith(def, tourDir, outDir, scenes, args, { dryRun = false, carry = null } = {}) {
+async function recordWith(def, tourDir, outDir, scenes, args, { dryRun = false, carry = null, narration } = {}) {
   if (!def.record) throw new UsageError(`${def.name} has no record(ctx); render it without --record to use clips or title cards`);
-  const tour = newTour(def, outDir, scenes, args, { dryRun });
+  const tour = newTour(def, outDir, scenes, args, { dryRun, ...(narration ? { narration } : {}) });
   const options = Object.fromEntries(Object.entries(args).filter(([k]) => !ENGINE.has(k)));
   if (envOf(args)) options.env = envOf(args);
   const range = args.fromStep || args.untilStep ? { n: 0, from: Number(args.fromStep ?? 0), until: Number(args.untilStep ?? 0) } : null;
@@ -774,6 +844,7 @@ async function recordWith(def, tourDir, outDir, scenes, args, { dryRun = false, 
     ctx.report.mocks = tour.mocks ?? [];
     ctx.report.fixtures = ctx.fixtures ?? ctx.ledger?.summary() ?? [];
     ctx.report.artifacts = ctx.artifacts ?? [];
+    ctx.report.notReached ??= []; // a dry run's steps after a blocking failure (src/steps.mjs, src/declarative.mjs)
     await tour.close();
     // A failed run leaves Playwright's partial video under a random name; give it a predictable one.
     for (const f of fs.readdirSync(outDir).filter(f => /^page@.*\.webm$/.test(f))) {
@@ -832,9 +903,12 @@ async function validate(def, tourDir, outDir, args, { templateProblems = [], tem
   const slides = await drawSlides(def, scenes, tourDir, outDir, { only: pre });
   // Image counts a template doesn't expect (a gallery of five): warnings, the slide is still drawn.
   slides.warnings = [...tw, ...(slides.warnings ?? [])];
-  const ran = def.needsBrowser === false ? Object.assign([], { firings: [], mocks: [], fixtures: [], artifacts: [] })
+  const ran = def.needsBrowser === false ? Object.assign([], { firings: [], mocks: [], fixtures: [], artifacts: [], notReached: [] })
     : await recordWith(def, tourDir, outDir, scenes, args, { dryRun: true });
   const report = [...issues, ...slides.entries, ...ran];
+  // Steps after a blocking failure in their scene (and scenes with no "url" to start again from) aren't run: they
+  // would only wait out their timeouts. Listed apart; never counted as checked, failed or blocking.
+  const notReached = ran.notReached ?? [];
   const reviewOfReport = () => (def.raw && def.raw.style !== 'explainer' ? reviewOf({ raw: def.raw, steps: report, criteria: criteriaOf(def, report), firings: ran.firings ?? [], mocks: ran.mocks ?? [],
     passed: !report.some(r => !r.ok && !r.optional && !r.knownIssue), complete: !ran.partial, fixtures: ran.fixtures ?? [], artifacts: ran.artifacts ?? [] }) : null);
   if (post.length) {
@@ -851,13 +925,24 @@ async function validate(def, tourDir, outDir, args, { templateProblems = [], tem
   const failed = report.filter(r => !r.ok);
   const blocking = failed.filter(r => !r.optional && !r.knownIssue);
   const lines = [`# Validation: ${def.name}`, '', `${report.length} steps checked: ${report.length - failed.length} resolved, ${failed.length} failed` +
-    ` (${blocking.length} blocking, ${failed.length - blocking.length} optional).`, '', '| | scene | step | action | target | result |', '|---|---|---|---|---|---|'];
-  for (const r of report) {
+    ` (${blocking.length} blocking, ${failed.length - blocking.length} optional).` +
+    (notReached.length ? `\n${notReached.length} step(s) not reached after a blocking failure (fix the first failure; they run again then).` : ''),
+    '', '| | scene | step | action | target | result |', '|---|---|---|---|---|---|'];
+  const targetOf = r => {
     // A check shows its condition too (state, text, count…), not only what it looks at.
-    const cond = r.spec && r.action === 'verify' ? ['text', 'exactText', 'value', 'count', 'state'].filter(k => k in r.spec).map(k => ` ${k}=${JSON.stringify(r.spec[k])}`).join('') : '';
-    const target = r.spec ? (JSON.stringify(r.spec[r.action]).slice(0, 60) + cond).slice(0, 110) : '';
+    const spec = r.spec && typeof r.spec === 'object' ? r.spec : null;
+    const cond = spec && r.action === 'verify' ? ['text', 'exactText', 'value', 'count', 'state'].filter(k => k in spec).map(k => ` ${k}=${JSON.stringify(spec[k])}`).join('') : '';
+    const t = spec ? (String(JSON.stringify(spec[r.action]) ?? '').slice(0, 60) + cond).slice(0, 110) : typeof r.spec === 'string' ? r.spec.slice(0, 110) : '';
+    return t.replace(/\|/g, '\\|');
+  };
+  for (const r of report) {
     const result = r.ok ? 'ok' : `${r.error}${r.suggestions?.length ? `. Closest: ${r.suggestions.map(s => `"${s}"`).join(', ')}` : ''}`;
-    lines.push(`| ${r.ok ? '✔' : r.optional ? '⚠' : '✘'} | ${r.scene} | ${r.step} | ${r.action} | \`${target.replace(/\|/g, '\\|')}\` | ${result.replace(/\|/g, '\\|')} |`);
+    lines.push(`| ${r.ok ? '✔' : r.optional ? '⚠' : '✘'} | ${r.scene} | ${r.step} | ${r.action} | \`${targetOf(r)}\` | ${result.replace(/\|/g, '\\|')} |`);
+  }
+  if (notReached.length) {
+    lines.push('', `## Not reached (${notReached.length} steps)`, '', 'Not run: an earlier step failed and they would only have waited out their timeouts. Fix the first failure and validate again.', '',
+      '| scene | step | action | target | reason |', '|---|---|---|---|---|');
+    for (const r of notReached) lines.push(`| ${r.scene} | ${r.step} | ${r.action ?? ''} | \`${targetOf(r)}\` | ${String(r.reason ?? 'not reached').replace(/\|/g, '\\|')} |`);
   }
   // The same review as a run's (src/review.mjs): evidence per criterion, findings, the story's decisions.
   const review = reviewOfReport();
@@ -870,11 +955,11 @@ async function validate(def, tourDir, outDir, args, { templateProblems = [], tem
   if (warnings.length) lines.splice(3, 0, '', ...warnings.map(w => '⚠ ' + w));
   if (review) lines.splice(3, 0, '', `**${review.label}**${review.open ? ` · ${review.open} finding(s) to decide` : ''}`, ...review.evidence.map(e => `- AC${e.id}: ${e.strength} (${e.reasons.join('; ')})`));
   if (audience) lines.splice(1, 0, '', `Audience: ${audience.label}`);
-  fs.writeFileSync(path.join(outDir, 'validation.json'), JSON.stringify({ steps: report.length, failed: failed.length, blocking: blocking.length, audience, report, review,
+  fs.writeFileSync(path.join(outDir, 'validation.json'), JSON.stringify({ steps: report.length, failed: failed.length, blocking: blocking.length, audience, report, notReached, review,
     fixtures: ran.fixtures ?? [], artifacts: ran.artifacts ?? [], warnings }, null, 2));
   fs.writeFileSync(path.join(outDir, 'validation.md'), lines.join('\n') + '\n');
   console.log(lines.slice(2).join('\n'));
-  return { steps: report.length, failed: failed.length, blocking: blocking.length, report: path.join(outDir, 'validation.md') };
+  return { steps: report.length, failed: failed.length, blocking: blocking.length, ...(notReached.length ? { notReached: notReached.length } : {}), report: path.join(outDir, 'validation.md') };
 }
 
 /**
@@ -1131,6 +1216,8 @@ async function render(def, tourDir, outDir, args) {
   try { cap = captionSettings(def.video, args); } catch (e) { throw new UsageError(e.message); }
   let tls;
   try { tls = timelineSettings(def.video, args); } catch (e) { throw new UsageError(e.message); }
+  // The final file (--size, --codec over the tour's "video", over the platform's); --legacy-render: the old pipeline.
+  const choice = videoChoice(args, def.video);
   // The machine's clock for timeline.json: from the run's start (run.json) through each phase of this render.
   const clockAt = { start: (() => { try { return Date.parse(JSON.parse(fs.readFileSync(path.join(outDir, 'run.json'), 'utf8')).startedAt) || Date.now(); } catch { return Date.now(); } })() };
   const tail = args.tail !== undefined ? Number(args.tail) : 0.75;
@@ -1165,19 +1252,30 @@ async function render(def, tourDir, outDir, args) {
     }
   };
   const rateOf = s => rateFor({ scene: s, cli: args.rate, audience: def.audience, tour: def.rate });
-  for (const s of filmed) s.voiceName = await voiceOf(s);
+  for (const s of filmed) { s.voiceName = await voiceOf(s); s.wav = path.join(outDir, `${s.id}.wav`); }
   const used = [...new Set(filmed.map(s => s.voiceName ?? '(system default)'))];
   if (provider !== 'silent') log(`voice${used.length > 1 ? 's' : ''}: ${used.join(', ')}`);
-  const say = async s => {
-    s.wav = path.join(outDir, `${s.id}.wav`);
-    s.words = (await speak({ text: spokenText(s.narration, def.pronounce), wav: s.wav, voice: s.voiceName, rate: rateOf(s), provider }))?.words ?? [];
-    s.narrationSeconds = await duration(s.wav);
+  const timed = async s => {
+    s.narrationSeconds = wavSeconds(s.wav) ?? await duration(s.wav);
     s.seconds = s.narrationSeconds + (s.hold != null ? Number(s.hold) : tail); // "hold": this scene's pause after its narration
   };
+  // A slide filled in from the run's results is spoken after the run (below), one at a time.
+  const say = async s => {
+    s.words = (await speak({ text: spokenText(s.narration, def.pronounce), wav: s.wav, voice: s.voiceName, rate: rateOf(s), provider }))?.words ?? [];
+    await timed(s);
+  };
   const now = filmed.filter(s => !post.includes(s));
-  for (const s of now) await say(s);
-  log(`narration (${provider}): ${now.length} scenes, ${num(now.reduce((a, s) => a + s.seconds, 0))} s${post.length ? ` (${post.length} slide(s) after the run)` : ''}`);
-  const slides = await drawSlides(def, scenes, tourDir, outDir, { only: scenes.filter(s => !post.includes(s)) });
+  // The narration (one voice process for every scene known now) and the slides are made while the app starts, signs in
+  // and sets up its data: a recorded scene waits only for its own pacing (Tour.scene awaits the narration plan).
+  const voiced = voices.speakMany(now.map(s => ({ text: spokenText(s.narration, def.pronounce), wav: s.wav, voice: s.voiceName, rate: rateOf(s) })), { provider })
+    .then(async said => {
+      for (const [i, s] of now.entries()) { s.words = said?.[i]?.words ?? []; await timed(s); }
+      clockAt.voicedAt = Date.now();
+      log(`narration (${provider}): ${now.length} scenes, ${num(now.reduce((a, s) => a + s.seconds, 0))} s${post.length ? ` (${post.length} slide(s) after the run)` : ''}`);
+    }, e => { throw e.failure || e instanceof ConfigError ? e : new Failure('tooling', `the narration couldn't be made (${provider}): ${e.message}`); });
+  const slidesP = drawSlides(def, scenes, tourDir, outDir, { only: scenes.filter(s => !post.includes(s)) });
+  voiced.catch(() => {}); slidesP.catch(() => {}); // awaited below; a failure is reported there, not as an unhandled rejection
+  const settled = () => Promise.allSettled([voiced, slidesP]);
   const source = keepSource(def, tourDir, outDir, args);
   if (source) log(`source: ${source} (re-render with aft run on it)`);
 
@@ -1194,11 +1292,20 @@ async function render(def, tourDir, outDir, args) {
   const reuse = (args.reuse || args.reuseFrom) && args.record && def.needsBrowser !== false ? reuseFor(def, fp, args, outDir, speech, carry, scenesOf(def, tourDir)) : null;
   const reused = new Map((reuse?.scenes ?? []).map(r => [r.id, r]));
   const oldTimings = reuse ? JSON.parse(fs.readFileSync(path.join(reuse.dir, 'timings.json'), 'utf8')) : null;
-  // A reused scene: its old clip (already trimmed), its old mock and known-issue captions.
-  const takeOld = s => {
+  // A reused scene: its old footage (already trimmed: a range of the earlier run's footage.mp4, or its clips/<id>.mp4),
+  // its old mock and known-issue captions.
+  const takeOld = async s => {
     const r = reused.get(s.id);
-    fs.mkdirSync(clipsDir, { recursive: true });
-    fs.copyFileSync(path.join(reuse.dir, 'clips', `${r.from}.mp4`), path.join(clipsDir, `${s.id}.mp4`));
+    const f = reuseFiles.footageOf(reuse.dir, r.from);
+    if (!f) throw new Failure('tooling', `reuse: ${reuse.dir} has no footage of ${r.from} (footage.mp4 or clips/${r.from}.mp4)`);
+    s.footage = { file: f.file, start: f.start ?? 0, end: f.end ?? await duration(f.file) };
+    if (choice.legacy) {
+      // The old pipeline muxes clips: the reused footage as clips/<id>.mp4.
+      fs.mkdirSync(clipsDir, { recursive: true });
+      const clip = path.join(clipsDir, `${s.id}.mp4`);
+      if (!f.start && f.end == null) fs.copyFileSync(f.file, clip);
+      else await run('ffmpeg', ['-y', '-v', 'error', '-ss', num(s.footage.start), '-to', num(s.footage.end), '-i', f.file, '-an', ...x264(18), '-pix_fmt', 'yuv420p', clip]);
+    }
     const t = oldTimings.scenes.find(x => x.id === r.from);
     const map = trimPlan(t ?? {}, oldTimings.trim ?? { mode: 'off' }).map;
     s.mocked = !!t?.mocked;
@@ -1206,33 +1313,38 @@ async function render(def, tourDir, outDir, args) {
     // The machine time it took is the earlier run's (this run didn't film it).
     if (t) { s.timing = { ...t, trim: trimPlan(t, oldTimings.trim ?? { mode: 'off' }) }; s.reused = true; }
   };
+  let recorded = false;
   // A tour of slides only has nothing to record: no browser, app or login.
   if (args.record && def.needsBrowser === false) log('slides only: nothing to record in a browser');
   else if (reuse?.all) {
     // Nothing the browser does changed: no app, login or browser; the checks are the earlier run's.
-    for (const s of filmed.filter(x => reused.has(x.id))) takeOld(s);
+    for (const s of filmed.filter(x => reused.has(x.id))) await takeOld(s);
     // Its stills and captures too, for the slides filled in after the run.
     copyReusedImages(outDir, reuse);
-    // Its timings under this run's scene ids, so this run can be reused in turn.
+    // Its timings under this run's scene ids, so this run can be reused in turn (the footage ranges are added below).
     const byId = new Map(reuse.scenes.map(r => [r.from, r.id]));
-    fs.writeFileSync(path.join(outDir, 'timings.json'), JSON.stringify({ ...oldTimings, reusedFrom: reuse.dir,
+    fs.writeFileSync(path.join(outDir, 'timings.json'), JSON.stringify({ ...oldTimings, footage: undefined, reusedFrom: reuse.dir,
       scenes: oldTimings.scenes.filter(t => byId.has(t.id)).map(t => ({ ...t, id: byId.get(t.id) })) }, null, 2));
     reportReuse(outDir, reuse, def);
   } else if (args.record) {
     if (reuse) {
-      // The unchanged scenes before the first changed one still run, to reach its state, but fast: their old clips
-      // replace what this run films of them.
+      // The unchanged scenes before the first changed one still run, to reach its state, but fast: their old footage
+      // replaces what this run films of them.
       args.fromStep = reuse.fromStep;
       for (const s of scenes.filter(x => reused.has(x.id))) s.recordSeconds = 0.5;
       def.warnings = [...(def.warnings ?? []), `footage of ${[...reused.keys()].join(', ')} reused from ${reuse.dir} (unchanged); their steps ran again, unfilmed; recorded from ${reuse.changed}`];
     }
     const issues = def.raw && !args.allowDraft ? scriptIssues(def.raw) : [];
-    if (issues.length)
+    if (issues.length) {
+      await settled();
       throw new StepError(`the script isn't ready to record (${issues.length} issue(s)):\n  ${issues.map(i => `${i.scene}: ${i.error}`).join('\n  ')}\nFix tour.json (aft validate shows them too), or pass --allow-draft to record anyway.`);
+    }
     clockAt.recordStart = Date.now();
-    const done = await recordWith(def, tourDir, outDir, scenes, args, { carry });
+    let done;
+    try { done = await recordWith(def, tourDir, outDir, scenes, args, { carry, narration: voiced.then(() => narrationPlan(scenes)) }); } catch (e) { await settled(); throw e; }
     clockAt.recordEnd = Date.now();
-    if (done.partial) { log(`partial run (${done.partial}): report written, no video rendered`); return { partial: true }; }
+    if (done.partial) { await settled(); log(`partial run (${done.partial}): report written, no video rendered`); return { partial: true }; }
+    recorded = true;
     const timingsFile = path.join(outDir, 'timings.json');
     const timingsDoc = JSON.parse(fs.readFileSync(timingsFile, 'utf8'));
     const timings = timingsDoc.scenes;
@@ -1241,7 +1353,8 @@ async function render(def, tourDir, outDir, args) {
     const v = def.video ?? {};
     const trim = args.noTrim ? { mode: 'off' } : { mode: v.trimWaits ?? 'cut', over: Number(v.trimWaitsOver ?? 1.5), speed: Number(v.speed ?? 4), leadIn: Number(v.leadIn ?? 0.3) };
     for (const t of timings) t.trim = trimPlan(t, trim);
-    await cutClips(path.join(outDir, 'recording.webm'), timings, clipsDir);
+    // The old pipeline cuts a clip per scene first; the single graph (src/compose.mjs) reads the recording itself.
+    if (choice.legacy) await cutClips(path.join(outDir, 'recording.webm'), timings, clipsDir);
     const trimmed = timings.map(t => ({ scene: t.id, seconds: +t.trim.saved.toFixed(2), windows: t.trim.windows.length })).filter(x => x.windows);
     fs.writeFileSync(timingsFile, JSON.stringify({ ...timingsDoc, trim: { ...trim, trimmed }, scenes: timings }, null, 2));
     if (trimmed.length) {
@@ -1249,7 +1362,7 @@ async function render(def, tourDir, outDir, args) {
       noteTrim(outDir, trim, trimmed);
     }
     for (const s of filmed) {
-      if (reused.has(s.id)) { takeOld(s); continue; }
+      if (reused.has(s.id)) { await takeOld(s); continue; }
       const t = timings.find(x => x.id === s.id);
       if (t) s.timing = t;
       s.mocked = !!t?.mocked;
@@ -1257,6 +1370,9 @@ async function render(def, tourDir, outDir, args) {
     }
   }
   if (fp) writeFingerprints(outDir, reuse?.all ? { ...fp, reusedFrom: reuse.dir } : fp);
+  // The voice and the slides were made meanwhile: their failures are TOOLING (or a bad slide image, config).
+  await voiced;
+  const slides = await slidesP;
 
   if (post.length) {
     // After the run: its report, stills and captures fill these slides in; then they're spoken and drawn.
@@ -1275,11 +1391,55 @@ async function render(def, tourDir, outDir, args) {
     clockAt.postEnd = Date.now();
   }
 
-  const segments = [];
-  for (const s of filmed) {
-    const seg = await muxScene({ scene: s, clip: s.slide ? null : path.join(clipsDir, `${s.id}.mp4`), image: slides.files[s.id], frames: slides.frames?.[s.id], outDir });
-    segments.push(seg.file);
-    s.length = seg.length;
+  const final = videoName(outDir);
+  const burnList = bar => [...(cap.mode === 'burn' ? ['captions.ass'] : []), ...(bar ? ['timeline.ass'] : [])];
+  let segments = null, plan = null, encode = null;
+  if (choice.legacy) {
+    // --legacy-render: a clip + narration segment per scene, joined, then the captions and bar burned in a pass of their own.
+    segments = [];
+    for (const s of filmed) {
+      const seg = await muxScene({ scene: s, clip: s.slide ? null : path.join(clipsDir, `${s.id}.mp4`), image: slides.files[s.id], frames: slides.frames?.[s.id], outDir });
+      segments.push(seg.file);
+      s.length = seg.length;
+    }
+  } else {
+    let codec = choice.codec, av1 = false;
+    if (codec === 'av1' && !(av1 = await media.hasEncoder('libsvtav1'))) { log('warning: --codec av1: this ffmpeg has no libsvtav1 (SVT-AV1), so the video is h264'); codec = 'h264'; }
+    try { encode = media.encodeSettings({ size: choice.size, codec, av1 }); } catch (e) { throw new UsageError(e.message); }
+    const { sceneLength } = await import('./compose.mjs');
+    const recording = path.join(outDir, 'recording.webm');
+    // What each scene shows: this run's footage (a window of the recording, its waits trimmed), an earlier run's
+    // (reused, already trimmed), an existing clip (aft render), a slide, or a title card.
+    const sourceOf = async s => {
+      if (s.slide) {
+        if (slides.frames?.[s.id]?.length) return { kind: 'frames', frames: slides.frames[s.id] };
+        if (slides.files[s.id] && fs.existsSync(slides.files[s.id])) return { kind: 'image', file: slides.files[s.id] };
+      } else if (s.footage) return { kind: 'footage', ...s.footage };
+      else if (recorded && s.timing && fs.existsSync(recording)) {
+        const t = s.timing;
+        return { kind: 'footage', file: recording, start: t.start, end: t.end, trim: { mode: t.trim.mode, speed: t.trim.speed, windows: t.trim.windows } };
+      } else if (!args.record) {
+        const clip = path.join(clipsDir, `${s.id}.mp4`);
+        if (fs.existsSync(clip)) return { kind: 'footage', file: clip, start: 0, end: await duration(clip) };
+      }
+      return { kind: 'card', text: `${s.number}. ${s.title}` };
+    };
+    plan = [];
+    for (const s of filmed) {
+      const scene = { id: s.id, number: s.number, title: s.title, seconds: s.seconds, narrationSeconds: s.narrationSeconds, wav: s.wav, source: await sourceOf(s) };
+      s.length = sceneLength(scene); // before the captions and the bar are written: they are burned in the same encode
+      plan.push(scene);
+      console.log(`${s.id}  ${scene.source.kind === 'footage' ? `${s.reused ? 'reused footage' : 'footage'} + narration` : scene.source.kind === 'card' ? 'title card' : 'slide'}  ${num(s.length)}s`);
+    }
+  }
+  // The narration's loudness (two passes: measured here, applied in the encode); a silent track is left alone.
+  let loudnorm = null;
+  if (!choice.legacy && choice.loudnorm !== false && provider !== 'silent' && filmed.length) {
+    let measured = null;
+    try { measured = await media.measureLoudness(filmed.map(s => s.wav), { cwd: outDir, target: choice.loudnorm }); }
+    catch (e) { log(`loudness: couldn't measure the narration (${e.message.split('\n')[0]}); one pass`); }
+    loudnorm = media.loudnormFilter(measured, { target: choice.loudnorm });
+    if (loudnorm) log(`loudness: narration to ${choice.loudnorm} LUFS${measured && !measured.silent && measured.I != null ? ` (it was ${measured.I})` : ''}`);
   }
   clockAt.finalStart = Date.now();
   // The timeline (timeline.json; the bar, when asked for): only for a video with recorded browser footage.
@@ -1290,10 +1450,7 @@ async function render(def, tourDir, outDir, args) {
     const { labels } = writeTimelineAss(timeline, path.join(outDir, 'timeline.ass'), tls);
     log(`timeline: bar burned in (${tls.include.join(', ')}; ${labels} skip label(s))`);
   }
-  // Burned captions, the timeline bar and embedded captions are a last pass (or two) over the joined video.
-  const burn = [...(cap.mode === 'burn' ? ['captions.ass'] : []), ...(bar ? ['timeline.ass'] : [])];
-  const final = videoName(outDir), joined = burn.length || cap.mode === 'soft' ? 'joined.mp4' : final;
-  let file = await concat(segments, outDir, joined);
+  const burn = burnList(bar);
   let vtt = null;
   if (cap.mode !== 'off') {
     // Shown as written, timed as said (pronounce substitutions), from the voice's word times.
@@ -1307,19 +1464,47 @@ async function render(def, tourDir, outDir, args) {
       log(`captions: burned in (${cap.preset !== 'classic' ? `${cap.preset}, ` : ''}${cap.maxCharsPerLine} characters × ${cap.maxLines} lines${cap.maxWords ? `, ${cap.maxWords} words` : ''}${cap.highlight !== 'off' ? `, highlight: ${cap.highlight}` : ''})`);
     } else if (cap.mode !== 'soft' && cap.highlight !== 'off') log('captions: highlight only shows when they are burned in (--captions burn)');
   }
-  if (burn.length) await burnCaptions(joined, burn, cap.mode === 'soft' ? 'burned.mp4' : final, outDir);
-  if (cap.mode === 'soft') await embedCaptions(burn.length ? 'burned.mp4' : joined, vtt, final, outDir);
-  if (joined !== final) {
-    for (const f of [joined, 'burned.mp4']) fs.rmSync(path.join(outDir, f), { force: true });
-    file = path.join(outDir, final);
+  let file, seconds = null;
+  if (choice.legacy) {
+    // Burned captions, the timeline bar and embedded captions are a last pass (or two) over the joined video.
+    const joined = burn.length || cap.mode === 'soft' ? 'joined.mp4' : final;
+    file = await concat(segments, outDir, joined);
+    if (burn.length) await burnCaptions(joined, burn, cap.mode === 'soft' ? 'burned.mp4' : final, outDir);
+    if (cap.mode === 'soft') await embedCaptions(burn.length ? 'burned.mp4' : joined, vtt, final, outDir);
+    if (joined !== final) {
+      for (const f of [joined, 'burned.mp4']) fs.rmSync(path.join(outDir, f), { force: true });
+      file = path.join(outDir, final);
+    }
+  } else {
+    // One ffmpeg for the whole video (src/compose.mjs): trims, scenes, captions, bar, loudness and the encode; the
+    // footage it used goes to footage.mp4 in the same pass (what a later --reuse takes).
+    const { compose } = await import('./compose.mjs');
+    const footageOut = plan.some(p => p.source.kind === 'footage') ? 'footage.mp4' : null;
+    const result = await compose({ outDir, output: final, encode, scenes: plan, overlays: burn, softSubtitles: cap.mode === 'soft' ? vtt : null, audio: { loudnorm }, footageOut }, { log });
+    file = result.file;
+    seconds = result.seconds ?? null;
+    const timingsFile = path.join(outDir, 'timings.json');
+    if (fs.existsSync(timingsFile)) {
+      const doc = JSON.parse(fs.readFileSync(timingsFile, 'utf8'));
+      fs.writeFileSync(timingsFile, JSON.stringify({ ...doc, footage: result.footage ?? undefined }, null, 2));
+    }
   }
   if (timeline) writeTimeline(outDir, timeline, tls, { bar, finalSeconds: (Date.now() - clockAt.finalStart) / 1000 });
-  const seconds = await duration(file);
+  seconds ??= await duration(file);
+  const bytes = fs.statSync(file).size;
+  const size = choice.legacy ? 'legacy' : encode.size, codec = choice.legacy ? 'h264' : encode.codec;
   // The audience's length limit, against the video as made.
   const long = def.audience?.maxSeconds && seconds > Number(def.audience.maxSeconds) ? lengthWarning(def, seconds) : null;
   if (long) { log(`warning: ${long}`); noteWarning(outDir, long); }
-  console.log(`Done: ${file}  (${num(seconds)} s)`);
-  return { video: file, seconds: +num(seconds) };
+  console.log(`Done: ${file}  (${num(seconds)} s, ${megabytes(bytes)}, ${choice.legacy ? 'legacy render' : `${size} ${codec}`})`);
+  // A finished video needs none of what made it (scene audio, the raw recording, segments; clips/ unless the old
+  // pipeline made them, since its reuse takes them): --keep-intermediates keeps them. Never after a failure.
+  if (!args.keepIntermediates) {
+    const { pruneIntermediates } = await import('./intermediates.mjs');
+    const p = pruneIntermediates(outDir, { legacy: choice.legacy, log });
+    if (p?.removed?.length) log(`intermediates: removed ${p.removed.length} file(s), ${megabytes(p.bytes ?? 0)} (--keep-intermediates keeps them)`);
+  }
+  return { video: file, seconds: +num(seconds), bytes, size, codec };
 }
 
 /** Adds how much of each scene's waiting was trimmed to report.json ("trimmed") and report.md. */
@@ -2532,6 +2717,7 @@ async function main() {
     process.env.AFT_LEASE_TIMEOUT = String(args.waitTimeout);
   }
   gitBashCheck(process.argv.slice(2));
+  checkVideoFlags(args);
   if (args.listVoices) { console.log((await listVoices()).join('\n')); return; }
   if (args.version) { console.log(JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8')).version); return; }
   const cmd = args._[0];
@@ -2544,7 +2730,7 @@ async function main() {
     class: 'ok', ...(lastRunDir ? { runDir: lastRunDir } : {}), data: data ?? null });
 }
 
-main().catch(e => {
+if (isMain) main().catch(e => {
   // Exit codes come from one table (src/failures.mjs); usage/config errors and drafts are classified here.
   const cls = classOf(e);
   const code = CLASSES[cls]?.exit ?? 1;
