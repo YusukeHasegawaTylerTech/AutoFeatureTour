@@ -177,7 +177,7 @@ export function slideHtml({ number, title, slide }, { dir = '.', style = {}, tot
 </style></head><body class="${[titleOnly && 'title', s.dim && 'dim'].filter(Boolean).join(' ')}">
 <div class="bar"></div>${s.kicker ? `<div class="kicker">${inline(s.kicker)}</div>` : ''}<h1>${inline(s.heading ?? title)}</h1>${s.subtitle ? `<div class="sub">${inline(s.subtitle)}</div>` : ''}
 <main>${titleOnly ? '' : content}</main>
-<footer><span class="note">${[style.footer, s.note].filter(Boolean).map(inline).join(' · ')}</span><span class="page">${number}${total ? ` / ${total}` : ''}</span></footer>
+<footer><span class="note">${[style.footer, s.note].filter(Boolean).map(inline).join(' · ')}</span><span class="page">${number != null && number !== '' ? `${number}${total ? ` / ${total}` : ''}` : ''}</span></footer>
 </body></html>`;
 }
 

@@ -1025,10 +1025,10 @@ async function renderPolished({ def, tourDir, outDir, args, filmed, slides, clip
     if (s.slide || !s.timing || !fs.existsSync(path.join(clipsDir, `${s.id}.mp4`))) continue;
     const viewport = s.viewport ?? def.viewport ?? { width: 1440, height: 810 };
     const clipSeconds = s.timing.end - s.timing.start - (s.timing.trim?.saved ?? 0);
-    const p = L.scenePlan({ timing: s.timing, length: Math.max(clipSeconds, s.seconds), viewport, settings: look, zoom: s.zoom !== false });
+    const p = L.scenePlan({ timing: s.timing, length: Math.max(clipSeconds, s.seconds), clipSeconds, viewport, settings: look, zoom: s.zoom !== false });
     footage.set(s.id, { ...p, viewport, cursor: !!(look.cursor && s.renderedCursor) });
   }
-  const layout = look.frame && footage.size ? L.frameLayout(look.frame, size) : null;
+  const layout = look.frame && footage.size ? L.frameLayout(look.frame, size, [...footage.values()][0].viewport) : null;
   const assets = layout ? await R.makeFrameAssets(layout, L.frameColors(look.frame, def.slides ?? {}), outDir, look.frame.shadow) : null;
 
   const segments = [];
@@ -1036,7 +1036,7 @@ async function renderPolished({ def, tourDir, outDir, args, filmed, slides, clip
     const f = footage.get(s.id);
     const seg = await R.muxPolished({ scene: s, clip: s.slide || s.card ? null : path.join(clipsDir, `${s.id}.mp4`),
       image: slides.files[s.id] ?? drawn.files[s.id], frames: slides.frames?.[s.id] ?? drawn.frames?.[s.id], outDir, size,
-      ...(f ? { footage: { plan: f.plan, layout, assets } } : {}) });
+      ...(f ? { footage: { plan: f.plan, layout, assets, rect: L.footageRect(layout, f.viewport, size) } } : {}) });
     segments.push(seg);
   }
   // Transitions overlap the scenes: from here on every time (captions, overlay, timeline, chapters) is in the joined video.
@@ -1049,8 +1049,10 @@ async function renderPolished({ def, tourDir, outDir, args, filmed, slides, clip
     const f = footage.get(s.id);
     return { start: s.start, length: s.length, events: f.events, plan: f.plan, viewport: f.viewport, cursor: f.cursor };
   });
-  if (overlay.some(o => o.cursor)) {
-    fs.writeFileSync(path.join(outDir, 'look.ass'), L.overlayAss({ scenes: overlay, settings: look, layout, size }), 'utf8');
+  // The cursor and ripples over footage filmed without the page's dot; key chips over any footage.
+  const overlayText = L.overlayAss({ scenes: overlay, settings: look, layout, size, ...(def.slides?.accent ? { accent: def.slides.accent } : {}) });
+  if (overlayText) {
+    fs.writeFileSync(path.join(outDir, 'look.ass'), overlayText, 'utf8');
     ass.push('look.ass');
   }
   let vtt = null;
