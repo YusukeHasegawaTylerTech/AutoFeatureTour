@@ -67,6 +67,16 @@ describe('retell', () => {
     assert.match(retellInput({ tour: sampleTour(), def, audience: sales, scenes: [3] }).scenes[0].checks[0], /Expanded/);
   });
 
+  test('retellInput: scenes the audience never sees are left out, unless --scenes names them', () => {
+    const tour = sampleTour();
+    tour.scenes[3].style = 'verification';
+    tour.scenes[2].skipFor = ['exec'];
+    const hidesDetail = { ...sales, skipStyles: ['verification'] };
+    assert.deepEqual(retellInput({ tour, audience: hidesDetail }).scenes.map(s => s.number), [1, 3]);
+    assert.deepEqual(retellInput({ tour, audience: { name: 'exec', skipStyles: ['verification'] } }).scenes.map(s => s.number), [1]);
+    assert.deepEqual(retellInput({ tour, audience: hidesDetail, scenes: [4] }).scenes.map(s => s.number), [4]);
+  });
+
   test('applyRetell: generated variants with their basis; reviewed ones kept unless force; unknown numbers skipped', () => {
     const tour = sampleTour();
     const answers = { scenes: [{ number: 1, narration: ' Sales intro. ' }, { number: 3, narration: 'Sales clear.' }, { number: 2, narration: 'off' },

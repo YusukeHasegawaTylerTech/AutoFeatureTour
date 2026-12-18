@@ -100,7 +100,10 @@ describe('audiences on the command line', e2e({ concurrency: 2, timeout: 1200000
     // Everything but scenes[*].narrations is as it was.
     const strip = t => ({ ...t, scenes: t.scenes.map(({ narrations: _n, ...s }) => s) });
     assert.deepEqual(strip(after), strip(before));
+    // Scene 2 is a verification detail sales never sees, so it gets no sales variant.
+    assert.equal(after.scenes[1].narrations?.sales, undefined, 'scene 2: no sales variant');
     for (const [i, s] of after.scenes.entries()) {
+      if (i === 1) continue;
       const v = s.narrations?.sales;
       assert.ok(v && typeof v === 'object', `scene ${i + 1} has a sales variant`);
       assert.equal(v.generated, true);
@@ -108,8 +111,8 @@ describe('audiences on the command line', e2e({ concurrency: 2, timeout: 1200000
     }
     const acc = cli(['retell', file, '--audience', 'sales', '--accept'], { env });
     assert.equal(acc.status, 0, acc.stderr.slice(-3000));
-    assert.deepEqual(acc.doc.data.accepted, [1, 2, 3]);
-    for (const s of read(file).scenes) assert.equal(typeof s.narrations.sales, 'string');
+    assert.deepEqual(acc.doc.data.accepted, [1, 3]);
+    for (const i of [0, 2]) assert.equal(typeof read(file).scenes[i].narrations.sales, 'string');
     // No --llm and no --accept: a usage error.
     assert.equal(cli(['retell', file, '--audience', 'sales'], { env }).status, 1);
   });

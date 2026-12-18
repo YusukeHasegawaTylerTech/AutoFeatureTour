@@ -91,7 +91,7 @@ Which one speaks a scene, first match wins: the scene's `"voice"`, `--voice`, th
 Audiences and speakers), the tour's `"voice"`, the platform's `"voice"`, the system default. Speaking rate (`-10` slow
 to `10` fast) follows the same order with `"rate"` / `--rate`. A voice written `"@customer"` is a voice role (below). Short names work (`"Zira"`, `"david"`; `aft voices --try zira` shows the match); a name that matches no
 installed voice, or several, stops the run before anything is spoken, listing the installed ones. A per-scene voice
-gives a second narrator (a dialogue, a quoted user). The UI's Tours page has voice and rate pickers for a run.
+gives a second narrator (a dialogue, a quoted user). The UI has voice and rate pickers (with a ▶ sample) and the audience chips on a script's page (CHECK IT / MAKE VIDEO) and on ☰ › Tours (ui/README.md).
 
 **Piper (free local neural voices, any OS):** `aft voices --install-piper [<voice>,…]` sets up `models/piper/`
 (git-ignored): a Python venv with `piper-tts` and `onnx`, and voices from rhasspy/piper-voices (default
@@ -206,8 +206,8 @@ Keys: `label`, `description`, `tone`, `voice`, `rate`, `voices`, `captions` (the
   plain string or accepts it. A run warns about scenes with no variant (the default is used), generated variants not
   yet reviewed, and variants written for an older default narration.
 - **`aft retell <tour> --audience sales[,exec] --llm claude [--scenes 2,3] [--force]`** writes the variants into the
-  tour file in place (`src/retell.mjs`): Claude gets the story, each scene's steps and checks and the audience's
-  tone, and only `scenes[*].narrations` changes. A reviewed (string) variant is kept unless `--force`. `aft retell
+  tour file in place (`src/retell.mjs`): Claude gets the story, the steps and checks of each scene that audience
+  sees (all named ones with `--scenes`) and the audience's tone, and only `scenes[*].narrations` changes. A reviewed (string) variant is kept unless `--force`. `aft retell
   <tour> --audience sales --accept [--scenes …]` marks generated ones reviewed (no LLM). `aft generate` / `aft all`
   with `--audience` and `--llm claude` retell the generated tour too; without `--llm` the default narration is used.
 - **Scenes per audience:** `"audiences": ["engineering"]` on a scene shows it only to those; `"skipFor": ["sales"]`
@@ -765,10 +765,11 @@ takes the server down and leases, run folders, redaction and exit classes are ex
 | tool | does |
 |---|---|
 | `aft_help`, `aft_schema`, `aft_doctor` | this guide by section (or the CLI usage), a definition file's schema, the machine's checks |
-| `aft_list` | `tours`, `runs` (newest first), `platforms`, `sessions`, `stages`, `jobs`, `leases` |
+| `aft_list` | `tours`, `runs` (newest first), `platforms`, `sessions`, `stages`, `jobs`, `leases`, `audiences` |
 | `aft_read`, `aft_write` | a file on the server (images come back as images); write a tour, deck, story or notes (schema-checked) |
 | `aft_session`, `aft_snapshot`, `aft_locate`, `aft_try_step` | the iteration loop above |
-| `aft_validate`, `aft_run`, `aft_render`, `aft_generate`, `aft_batch`, `aft_stage` | the long commands, as jobs |
+| `aft_validate`, `aft_run`, `aft_render`, `aft_generate`, `aft_batch`, `aft_stage` | the long commands, as jobs; `aft_validate`, `aft_run`, `aft_render` and `aft_generate` take `audience` (`"sales,engineering"` or a list), `aft_run` and `aft_render` also `voiceFor` (`{ "customer": "Guy" }`) |
+| `aft_retell` | narration variants per audience written into a tour (`llm: "claude"`), or `accept`; on HTTP only tours `aft_write` may write |
 | `aft_job` | wait for a job again, its log, or `cancel` |
 | `aft_report` | a run folder's status, verdict, failing step, first cause, criteria, findings and files |
 | `aft_cleanup`, `aft_reset`, `aft_login`, `aft_suggest_fix`, `aft_export`, `aft_import` | as the commands |

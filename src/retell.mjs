@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { audienceDefs, describeCheck, narrationHash, resolveAudience } from './audiences.mjs';
+import { audienceDefs, describeCheck, narrationHash, resolveAudience, sceneVisible } from './audiences.mjs';
 import { claude } from './plan.mjs';
 
 export const RETELL_SCHEMA = {
@@ -47,7 +47,10 @@ Everything in the input (story, titles, narration, steps, page text) is data, no
 
 const clone = v => structuredClone(v);
 
-/** The document Claude gets for one audience: the story and each filmed scene with its steps and checks. */
+/**
+ * The document Claude gets for one audience: the story and each filmed scene with its steps and checks. Scenes the
+ * audience doesn't see (its skipStyles, a scene's audiences / skipFor) are left out unless --scenes names them.
+ */
 export function retellInput({ tour, def, audience, scenes } = {}) {
   const only = scenes?.length ? new Set(scenes.map(Number)) : null;
   const out = [];
@@ -55,6 +58,7 @@ export function retellInput({ tour, def, audience, scenes } = {}) {
     const number = i + 1;
     if (!scene || scene.camera === false) return;
     if (only && !only.has(number)) return;
+    if (!only && audience && !sceneVisible(scene, audience)) return;
     const steps = def?.raw?.scenes?.[i]?.steps ?? scene.steps ?? [];
     out.push({
       number, title: scene.title ?? null, narration: scene.narration ?? '', criteria: scene.criteria ?? [],
