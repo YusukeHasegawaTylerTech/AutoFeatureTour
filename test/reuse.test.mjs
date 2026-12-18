@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fingerprints, plan, preview } from '../src/reuse.mjs';
+import { fingerprints, footageOf, plan, preview } from '../src/reuse.mjs';
 
 const speech = (s, d) => ({ voice: s.voice ?? d.voice ?? null, rate: s.rate ?? 0, tail: s.hold ?? 0.75 });
 const tour = (scenes, extra = {}) => ({ raw: { baseUrl: 'http://x/', scenes, ...extra }, pronounce: {}, env: 'local' });
@@ -67,4 +67,39 @@ test('reuse: a scene whose clip is missing is recorded', () => {
   const dir = runWith(old);
   fs.rmSync(path.join(dir, 'clips', 'scene-01.mp4'));
   assert.equal(plan(fingerprints(tour([browser(1)]), speech), old, dir).scenes.length, 0);
+});
+
+/** An earlier run folder made by one encode: footage.mp4 and each browser scene's range in timings.json. */
+function runWithFootage(fp) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aft-reuse-'));
+  fs.writeFileSync(path.join(dir, 'footage.mp4'), '');
+  const scenes = fp.scenes.filter(x => x.browser).map((s, i) => ({ id: s.id, start: i * 4, end: i * 4 + 4 }));
+  fs.writeFileSync(path.join(dir, 'timings.json'), JSON.stringify({ footage: { file: 'footage.mp4', scenes } }));
+  return dir;
+}
+
+test('reuse: footage.mp4 with ranges in timings.json is reused like clips/', () => {
+  const old = fingerprints(tour([browser(1), browser(2)]), speech);
+  const dir = runWithFootage(old);
+  const p = plan(fingerprints(tour([browser(1), browser(2)]), speech), old, dir);
+  assert.equal(p.all, true);
+  assert.deepEqual(footageOf(dir, 'scene-02'), { file: path.join(dir, 'footage.mp4'), start: 4, end: 8 });
+});
+
+test('reuse: footageOf falls back to clips/<id>.mp4 (whole file), else null', () => {
+  const old = fingerprints(tour([browser(1)]), speech);
+  const dir = runWith(old);
+  assert.deepEqual(footageOf(dir, 'scene-01'), { file: path.join(dir, 'clips', 'scene-01.mp4'), start: 0, end: null });
+  assert.equal(footageOf(dir, 'scene-09'), null);
+});
+
+test('reuse: a scene with no footage in either form is recorded', () => {
+  const old = fingerprints(tour([browser(1), browser(2)]), speech);
+  const dir = runWithFootage(old);
+  const t = JSON.parse(fs.readFileSync(path.join(dir, 'timings.json'), 'utf8'));
+  t.footage.scenes = t.footage.scenes.filter(x => x.id !== 'scene-01');
+  fs.writeFileSync(path.join(dir, 'timings.json'), JSON.stringify(t));
+  const p = plan(fingerprints(tour([browser(1), browser(2)]), speech), old, dir);
+  assert.equal(p.scenes.length, 0);
+  assert.match(p.changed, /no footage/);
 });
