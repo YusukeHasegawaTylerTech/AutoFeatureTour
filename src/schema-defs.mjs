@@ -297,12 +297,8 @@ const mask = obj('Blurred in the page before anything is recorded (video, screen
 });
 const viewport = obj('Browser size in CSS pixels (default 1440×810).', { width: { type: 'integer' }, height: { type: 'integer' } }, { required: ['width', 'height'] });
 const pronounce = { type: 'object', additionalProperties: { type: 'string' }, description: 'Narration substitutions: written form → how to say it ("SQL": "sequel").' };
-const video = obj('Post-processing of the recording.', {
-  trimWaits: { enum: ['cut', 'speed', 'off'], description: 'Long waits (page loads, busy indicators, waitFor, waitForResponse, dismissed known issues): cut them (default), speed them up, or keep them. The narration is never cut. --no-trim keeps them for one run.' },
-  trimWaitsOver: num('Only waits longer than this many seconds (default 1.5).', { minimum: 0 }),
-  speed: num('With "speed": how much faster (default 4).', { minimum: 1 }),
-  leadIn: num('Seconds of each trimmed wait that stay, so the cut is not jarring (default 0.3).', { minimum: 0 }),
-  captions: obj('The narration as captions: cues of a few lines that follow the voice (a cue never spans two sentences). --captions, --caption-style, --highlight, --chars-per-line, --caption-lines and --caption-words override these for one run.', {
+/** The captions' settings: video.captions, and an audience's captions (the same keys). */
+const captions = obj('The narration as captions: cues of a few lines that follow the voice (a cue never spans two sentences). --captions, --caption-style, --highlight, --chars-per-line, --caption-lines and --caption-words override these for one run.', {
     preset: { enum: ['classic', 'bold', 'outline', 'box'], description: 'A whole look at once; keys set beside it win. "classic" (default): sentence captions in a box. "bold": burned in, 2–6 words per cue on at most 2 lines of 22 characters, 0.8–2.5 s each, upper case, Segoe UI Black 72 px, white with a black outline, the spoken word yellow and popping 1.15×. "outline": the same with a heavier outline and no shadow. "box": a yellow box behind the spoken word, black text, 1.25×. --caption-style for one run.' },
     mode: { enum: ['file', 'soft', 'burn', 'off'], description: '"file" (default): a .vtt beside the video. "soft": also a subtitle track inside the mp4. "burn": drawn into the picture (the .vtt is then captions.vtt, so players don\'t show it twice). "off": none (--no-captions).' },
     maxCharsPerLine: { type: 'integer', minimum: 10, description: 'Characters per line at most (default 42); longer narration wraps onto more lines and cues.' },
@@ -328,7 +324,13 @@ const video = obj('Post-processing of the recording.', {
     position: { enum: ['bottom', 'top'], description: 'Where burned-in captions sit (default bottom); notes (simulated data, known issues) take the other edge.' },
     margin: num('Distance of burned-in captions from that edge, as a fraction of the picture\'s height (default 0.05).', { minimum: 0, maximum: 0.5 }),
     background: num('Opacity of the box behind burned-in captions, 0 (none) to 1 (default 0.55). Not drawn with an outline.', { minimum: 0, maximum: 1 }),
-  }),
+  });
+const video = obj('Post-processing of the recording.', {
+  trimWaits: { enum: ['cut', 'speed', 'off'], description: 'Long waits (page loads, busy indicators, waitFor, waitForResponse, dismissed known issues): cut them (default), speed them up, or keep them. The narration is never cut. --no-trim keeps them for one run.' },
+  trimWaitsOver: num('Only waits longer than this many seconds (default 1.5).', { minimum: 0 }),
+  speed: num('With "speed": how much faster (default 4).', { minimum: 1 }),
+  leadIn: num('Seconds of each trimmed wait that stay, so the cut is not jarring (default 0.3).', { minimum: 0 }),
+  captions,
   timeline: { description: 'A thin bar along the top (or bottom) of the video: its length is the machine time it took (generating and checking the script, setup, the filmed scenes, rendering), solid where the video plays in real time, faint where a wait was skipped, amber where a skipped wait was slow; a playhead jumps across each skip with a short "skipped 0:18". true turns it on. timeline.json is written either way. --timeline / --no-timeline and --timeline-include for one run. Presentation only: never makes --reuse record again.',
     anyOf: [{ type: 'boolean' }, obj('The timeline bar.', {
       bar: { type: 'boolean', description: 'Draw the bar (default false).' },
@@ -445,10 +447,42 @@ const slideStyle = obj('How slide scenes look (a platform\'s apply to its tours;
   font: str('The slides\' font: a CSS font-family list ("Inter, Segoe UI, sans-serif"), or a .woff2 / .woff / .ttf / .otf file relative to the file that sets it.') });
 const bookends = { description: 'Standard slides added with no authoring (--bookends / --no-bookends win): true adds title and criteria at the start and results and closing at the end (criteria and results only when the story has acceptance criteria); or { "start", "end" }: the templates to add at each end, in order.',
   anyOf: [{ type: 'boolean' }, obj('Which templates to add at each end.', { start: { type: 'array', items: { enum: TEMPLATE_NAMES }, description: 'Templates before the first scene.' }, end: { type: 'array', items: { enum: TEMPLATE_NAMES }, description: 'Templates after the last scene.' } })] };
+/** Who a video is for (src/audiences.mjs): a built-in (marketing, sales, engineering, training, support, exec) refined key by key, or a new one. */
+const audience = obj('An audience: who the video is for. Its tone guides the narration variants (aft retell writes them); its voice, rate, captions and scene rules apply when a run picks it with --audience. On a platform or tour, a built-in name refines the built-in key by key; a new name is a custom audience.', {
+  label: str('The name shown to people ("Sales"); default: the name, capitalized.'),
+  description: str('What this audience is, for people.'),
+  tone: str('How the narration speaks to them (aft retell gives it to the model): "benefits and outcomes, in the customer\'s words; no internals".'),
+  voice: str('The narrator for this audience: an installed voice (short names work), or "@role" (a voice role). Between --voice and the tour\'s voice.'),
+  rate: num('Speaking rate for this audience, -10 to 10. Between --rate and the tour\'s rate.', { minimum: -10, maximum: 10 }),
+  voices: { type: 'object', additionalProperties: { type: 'string' }, description: 'Voice roles for this audience: role → voice ("customer": "Guy"); scenes use them as "voice": "@customer". Over the tour\'s and platform\'s "voices"; --voice-for wins.' },
+  look: { enum: ['plain', 'polished'], description: 'How the video looks (data for the video look; not used by the engine yet).' },
+  captions: { ...captions, description: 'Caption settings for this audience, over the tour\'s video.captions key by key (the same keys).' },
+  maxSeconds: num('The video should be at most this long: validate (estimated) and run (measured) warn when it is longer.', { exclusiveMinimum: 0 }),
+  intro: bool('Open with an intro card (data for the slide templates; not used by the engine yet).'),
+  outro: str('A closing line or call to action ("Book a demo"; data for the slide templates).'),
+  bookends: { type: 'array', items: { type: 'string' }, description: 'Slide template names for the cards before and after the tour ("title", "problem", "closing"; data for the slide templates).' },
+  showChecks: bool('End with a "Checks that ran" slide listing every verify step.'),
+  skipStyles: { type: 'array', items: { type: 'string' }, description: 'Scenes with one of these "style"s are left out of the video (still run and checked), unless the scene\'s "audiences" names this audience.' },
+  sample: str('The line aft voices --try --audience speaks.'),
+});
+const AUDIENCE_NAME = '^[a-z][a-z0-9-]*$';
+const audiences = { type: 'object', propertyNames: { pattern: AUDIENCE_NAME, not: { const: 'default' } }, additionalProperties: audience,
+  description: 'Audiences (who a video is for): built-in names (marketing, sales, engineering, training, support, exec) refine the built-in key by key; new names add one. "default" is reserved (no audience). aft audiences lists them; --audience picks one or several.' };
+const voiceRolesDef = { type: 'object', propertyNames: { pattern: '^[A-Za-z][A-Za-z0-9_-]*$' }, additionalProperties: { type: 'string' },
+  description: 'Voice roles: role → voice ("narrator": "Jenny", "customer": "Guy"). A scene says "voice": "@customer". The platform\'s, then the tour\'s, then the audience\'s, then --voice-for win.' };
+const narrationVariant = { anyOf: [
+  { type: 'string', description: 'Reviewed narration for this audience.' },
+  obj('Narration written by aft retell, not yet reviewed (aft retell --accept, or editing it into a plain string, marks it reviewed).', {
+    text: str('The narration.'), generated: bool('Written by a model; not yet reviewed.'),
+    basedOn: str('The hash of the default narration it was written from (an edited default makes it stale).') }, { required: ['text'] })] };
 const scene = obj('One scene: narration over the steps that show it.', {
   slide,
   platform: str('This scene runs on another app: platforms/<name>/ (its baseUrl, login, known issues, fragments and data). Its sign-in is its own saved login, loaded into the same browser; pick its environment and role in the tour "platforms".'),
-  voice: str('The narrator of this scene, when it is not the tour narrator (a second voice, for a dialogue or a quote). Wins over --voice.'),
+  voice: str('The narrator of this scene, when it is not the tour narrator (a second voice, for a dialogue or a quote): a voice name, or "@role" for a voice role ("voices", --voice-for). Wins over --voice.'),
+  narrations: { type: 'object', propertyNames: { pattern: AUDIENCE_NAME }, additionalProperties: narrationVariant, description: 'Narration per audience: audience → text (reviewed), or { "text", "generated": true, "basedOn" } (written by aft retell, not yet reviewed). A run with --audience uses it instead of "narration"; an audience without one uses "narration".' },
+  audiences: { type: 'array', items: { type: 'string', pattern: AUDIENCE_NAME }, description: 'Only these audiences see this scene (for the others it runs off camera, or a slide is left out).' },
+  skipFor: { type: 'array', items: { type: 'string', pattern: AUDIENCE_NAME }, description: 'These audiences don\'t see this scene.' },
+  style: str('What kind of scene it is, e.g. "verification" (a detail scene: audiences whose skipStyles list it leave it out).'),
   rate: num('Speaking rate of this scene, -10 to 10 (wins over --rate).', { minimum: -10, maximum: 10 }),
   title: str('Shown on title cards and in reports.'), narration: str('What the narrator says; the scene lasts as long as it does. Required unless "camera": false.'),
   camera: bool('false: off camera. The scene runs for real (unpaced, no narration needed), its checks still count and it is in the report and storyboard, but it is not in the video.'),
@@ -492,7 +526,8 @@ export const SCHEMAS = {
       fixtures: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' }, description: 'Fixtures from the platform\'s fixtures/: data ({data.x}), setup/teardown and off-camera steps.' },
       story, scenes: { type: 'array', minItems: 1, items: scene, description: 'The scenes, in order.' },
       timeouts, retries: num('Retries for actions that time out (default 1).'), onError: { enum: ['fail', 'skip'], description: '"skip": an action that can\'t be done is skipped (checks still fail). Default fail.' },
-      hooks, voice: str('The narrator: an installed voice (aft voices lists them); a short name works ("Zira"). --voice overrides it; the voice of a scene wins over both.'), rate: num('Speaking rate, -10 (slow) to 10 (fast); default 0. --rate overrides it.', { minimum: -10, maximum: 10 }), pronounce, viewport, trace: bool('false: no trace.zip (it holds network traffic and DOM).'),
+      audiences, voices: voiceRolesDef,
+      hooks, voice: str('The narrator: an installed voice (aft voices lists them); a short name works ("Zira"), or "@role" (a voice role). --voice and the audience\'s voice override it; the voice of a scene wins over all.'), rate: num('Speaking rate, -10 (slow) to 10 (fast); default 0. --rate overrides it.', { minimum: -10, maximum: 10 }), pronounce, viewport, trace: bool('false: no trace.zip (it holds network traffic and DOM).'),
       allowMocks: bool('Permit "mock" steps. Mocked responses are listed in the report; scenes a mock answered in get a "simulated data" caption. Refused for "style": "verification".'),
       mocks: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' }, description: 'Mock sets from the platform\'s mocks/ folder, applied off camera before the first scene (needs allowMocks).' },
       video,
@@ -515,7 +550,7 @@ export const SCHEMAS = {
     properties: { ...$schemaProp, comment: str('A note for people.'), ready, errors, appErrors, ignore: appErrors.properties.ignore, mask, pronounce, viewport, slides: slideStyle, bookends, voice: str('The default narrator for the tours of this platform (aft voices lists them).'), rate: num('Default speaking rate, -10 to 10.', { minimum: -10, maximum: 10 }),
       ignoreHTTPSErrors: bool('Accept self-signed certificates.'), startPath: str('Where sessions and discovery start (default /).'),
       discover: obj('Discovery hints.', { paths: { type: 'array', items: { type: 'string' }, description: 'Extra paths to crawl.' } }),
-      concurrency, timeouts, retries: num('Retries for actions that time out (default 1).'), trace: bool('false: no trace.zip.'), video, workarounds, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
+      concurrency, timeouts, retries: num('Retries for actions that time out (default 1).'), trace: bool('false: no trace.zip.'), video, workarounds, audiences, voices: voiceRolesDef, data: { type: 'object', description: 'Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both.' } },
   }),
   environments: file('environments', 'AutoFeatureTour environments (platforms/<name>/environments.json)', 'Where the app runs: one entry per environment, plus "default".', {
     type: 'object', properties: { ...$schemaProp, default: str('The environment used when none is given.') },

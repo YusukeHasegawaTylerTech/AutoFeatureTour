@@ -342,7 +342,7 @@ function runDetail(id) {
 
 // ---- jobs: CLI child processes, output streamed over SSE ----
 const jobs = new Map();
-const ALLOWED = new Set(['validate', 'render', 'run', 'doctor', 'generate', 'platform', 'login', 'session', 'snapshot', 'locate', 'try-step', 'export', 'import', 'suggest-fix', 'cleanup', 'reset', 'stage', 'converse']);
+const ALLOWED = new Set(['validate', 'render', 'run', 'doctor', 'generate', 'platform', 'login', 'session', 'snapshot', 'locate', 'try-step', 'export', 'import', 'suggest-fix', 'cleanup', 'reset', 'stage', 'converse', 'retell', 'audiences']);
 // import only reads files the UI saved itself (POST /api/upload-export), each in its own folder under out/.imports/
 const importsDir = path.join(outDir, '.imports');
 function startJob(args, { command = [cli, ...args, '--json'] } = {}) {
@@ -367,6 +367,62 @@ function startJob(args, { command = [cli, ...args, '--json'] } = {}) {
   });
   return job;
 }
+/** Runs `aft <args> --json` and waits for its one JSON result (at most timeoutMs): { code, result }. Not a listed job. */
+function runCli(args, { timeoutMs = 60000 } = {}) {
+  return new Promise(ok => {
+    const child = spawn(process.execPath, [cli, ...args, '--json'], { windowsHide: true, cwd: root, env: { ...process.env, AFT_HOME: root, MSYS_NO_PATHCONV: '1', FORCE_COLOR: '0' } });
+    let stdout = '', stderr = '', timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
+    child.stdout.on('data', c => (stdout += c));
+    child.stderr.on('data', c => (stderr = (stderr + c).slice(-4000)));
+    child.on('error', e => (stderr += String(e)));
+    child.on('close', code => {
+      clearTimeout(timer);
+      let result;
+      try { result = JSON.parse(stdout); }
+      catch { result = { ok: false, exitCode: code, error: { message: timedOut ? `no answer in ${timeoutMs / 1000} s` : stderr.trim().split(/\r?\n/).pop() || `exited with code ${code}` } }; }
+      ok({ code, result });
+    });
+  });
+}
+
+// ---- audiences (src/audiences.mjs): who a video is for, and which scenes of a tour have narration for each ----
+const AUDIENCE_RE = /^[a-z][a-z0-9-]*$/;
+/** { audiences, variants } for a platform tour (its platform's and its own audiences); the built-ins without a path. */
+async function audiencesFor(rel) {
+  const { audienceDefs, listAudiences } = await import('../src/audiences.mjs');
+  if (!rel) return { audiences: listAudiences(audienceDefs({})), variants: {} };
+  const f = platformFile(rel);
+  if (!f || !/\.tour\.json$/.test(f)) return null;
+  const tour = readJson(f);
+  if (!tour) return { status: 404, error: 'no readable tour there' };
+  const pname = path.relative(platformsDir, f).split(path.sep)[0];
+  const platform = readJson(path.join(platformsDir, pname, 'platform.json'));
+  // per audience: the scenes (numbered from 1) that have their own narration, and which of those are generated, not reviewed
+  const variants = {};
+  (tour.scenes ?? []).forEach((s, i) => {
+    for (const [name, v] of Object.entries(s?.narrations ?? {})) {
+      const e = (variants[name] ??= { scenes: [], generated: [] });
+      e.scenes.push(i + 1);
+      if (v && typeof v === 'object' && v.generated) e.generated.push(i + 1);
+    }
+  });
+  return { audiences: listAudiences(audienceDefs({ platform: platform?.audiences, tour: tour.audiences })), variants };
+}
+
+/** Checks POST /api/voices/try's body: { args } for `aft voices --try …`, or { error }. */
+function voiceTryArgs({ voice, audience, rate, speech, text } = {}) {
+  const set = v => v != null && v !== '';
+  if (set(voice) && (typeof voice !== 'string' || voice.length > 120 || /^-|[\r\n]/.test(voice))) return { error: 'voice: a name of at most 120 characters' };
+  if (set(rate) && !/^-?\d+$/.test(String(rate)) || set(rate) && Math.abs(Number(rate)) > 10) return { error: 'rate: a whole number from -10 to 10' };
+  if (set(speech) && !['sapi', 'piper', 'silent'].includes(speech)) return { error: 'speech: sapi, piper or silent' };
+  if (set(audience) && (typeof audience !== 'string' || !AUDIENCE_RE.test(audience))) return { error: 'audience: lower-case letters, digits and - (starting with a letter)' };
+  if (set(text) && (typeof text !== 'string' || text.length > 300)) return { error: 'text: at most 300 characters' };
+  // "--x=value" forms, so a value that starts with "-" is never read as a flag
+  return { args: ['voices', set(voice) ? `--try=${voice}` : '--try', ...(set(audience) && audience !== 'default' ? [`--audience=${audience}`] : []),
+    ...(set(rate) ? [`--rate=${Number(rate)}`] : []), ...(set(speech) ? [`--speech=${speech}`] : []), ...(set(text) ? [`--say=${text}`] : []), '--no-play'] };
+}
+
 const jobView = j => ({ id: j.id, args: j.args, startedAt: j.startedAt, done: j.done, exitCode: j.exitCode, result: j.result });
 
 // ---- stages (aft stage): .sessions/stage-*.json, the daemon's state; never its control token or port ----
@@ -421,6 +477,26 @@ async function api(req, res, url) {
   if (m === 'GET' && p === '/api/voices') {
     const { listVoices, piperVoices } = await import('../src/tts.mjs');
     return send(res, 200, { voices: await listVoices().catch(() => []), piper: piperVoices() });
+  }
+  // Who a video is for: the built-in audiences plus a tour's platform's and its own, and which scenes have narration for each.
+  if (m === 'GET' && p === '/api/audiences') {
+    let r;
+    try { r = await audiencesFor(q('path')); } catch (e) { return send(res, 500, { error: e.message.split('\n')[0] }); }
+    if (!r) return send(res, 403, { error: 'only platform tours (platforms/<name>/tours/*.tour.json)' });
+    return r.error ? send(res, r.status, { error: r.error }) : send(res, 200, r);
+  }
+  // ▶ next to the voice picker: a short sample in that voice (aft voices --try … --no-play), answered as the wav itself.
+  if (m === 'POST' && p === '/api/voices/try') {
+    let b; try { b = await body(req); } catch { return send(res, 400, { error: 'not JSON' }); }
+    const t = voiceTryArgs(b && typeof b === 'object' ? b : {});
+    if (t.error) return send(res, 400, { error: t.error });
+    const { result } = await runCli(t.args);
+    const wav = typeof result?.data?.wav === 'string' ? path.resolve(root, result.data.wav) : null;
+    if (!result?.ok || !wav || !/\.wav$/i.test(wav) || !fs.existsSync(wav))
+      return send(res, result?.exitCode === 1 ? 400 : 500, { error: result?.error?.message ?? 'no sample was made' });
+    const bytes = fs.readFileSync(wav);
+    res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': bytes.length, 'cache-control': 'no-store' });
+    return res.end(bytes);
   }
   // Each open UI page holds this stream; with --exit-with-ui the server stops after the last one has gone.
   if (m === 'GET' && p === '/api/alive') {
@@ -500,8 +576,11 @@ async function api(req, res, url) {
     const f = platformFile(q('path'));
     if (!f || !/\.tour\.json$/.test(f)) return send(res, 403, { error: 'only platform tours (platforms/<name>/tours/*.tour.json)' });
     const force = String(q('force') ?? '').split(',').filter(x => /^\d+$/.test(x));
+    const audience = q('audience');   // the plan for that audience's video (out/<name>-<audience>/)
+    if (audience && !AUDIENCE_RE.test(audience)) return send(res, 400, { error: 'audience: lower-case letters, digits and -' });
     const { previewFor } = await import('../src/reuse.mjs');
-    try { return send(res, 200, { preview: await previewFor({ file: f, toolRoot: root, outRoot: process.env.AFT_OUT_DIR ? path.resolve(process.env.AFT_OUT_DIR) : outDir, force }) }); }
+    try { return send(res, 200, { preview: await previewFor({ file: f, toolRoot: root, outRoot: process.env.AFT_OUT_DIR ? path.resolve(process.env.AFT_OUT_DIR) : outDir, force,
+      ...(audience && audience !== 'default' ? { audience } : {}) }) }); }
     catch (e) { return send(res, 200, { preview: null, error: e.message.split('\n')[0] }); }
   }
   // ---- the Slides panel: templates (src/slide-templates.mjs), one slide drawn (src/slides.mjs), images beside the tour

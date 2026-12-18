@@ -124,6 +124,42 @@ describe('protocol', () => {
     assert.equal(jsonOf(qa).data.user, 'ann', 'the child knows who asked (run.json requestedBy)');
   });
 
+  test('audiences and voices: aft_run / aft_render / aft_validate / aft_generate pass them on', async () => {
+    const tour = 'platforms/shop/tours/t.tour.json';
+    const r = await call('aft_run', { tour, target: 'qa', audience: ['sales', 'engineering'], voiceFor: { customer: 'Guy' }, voice: 'Zira', rate: 1, wait: 30 });
+    assert.equal(r.result.isError, false, textOf(r));
+    const argv = jsonOf(r).data.argv;
+    assert.deepEqual(argv.slice(2, 8), ['--target', 'qa', '--audience', 'sales,engineering', '--voice-for', 'customer=Guy']);
+    assert.ok(argv.join(' ').includes('--voice Zira --rate 1'));
+    const rd = jsonOf(await call('aft_render', { tour, audience: 'exec', voiceFor: 'narrator=Jenny,customer=Guy', wait: 30 })).data.argv;
+    assert.deepEqual(rd.slice(2), ['--audience', 'exec', '--voice-for', 'narrator=Jenny,customer=Guy']);
+    const v = jsonOf(await call('aft_validate', { tour, target: 'qa', audience: 'sales', wait: 30 })).data.argv;
+    assert.deepEqual(v.slice(-2), ['--audience', 'sales']);
+    const g = jsonOf(await call('aft_generate', { story: 'S-1 · x', llm: 'claude', audience: ['sales'], wait: 30 })).data.argv;
+    assert.deepEqual(g.slice(-4), ['--llm', 'claude', '--audience', 'sales']);
+  });
+
+  test('aft_retell: --llm claude or --accept, only on tours the server may write', async () => {
+    const tour = 'platforms/shop/tours/t.tour.json';
+    const r = jsonOf(await call('aft_retell', { tour, audience: ['sales', 'exec'], scenes: [2, 3], force: true, model: 'm', wait: 30 })).data.argv;
+    assert.deepEqual([r[0], ...r.slice(2)], ['retell', '--audience', 'sales,exec', '--llm', 'claude', '--scenes', '2,3', '--force', '--model', 'm']);
+    assert.equal(path.resolve(r[1]), path.resolve(dir, tour));
+    const a = jsonOf(await call('aft_retell', { tour, audience: 'sales', accept: true, wait: 30 })).data.argv;
+    assert.deepEqual(a.slice(2), ['--audience', 'sales', '--accept']);
+    assert.match(textOf(await call('aft_retell', { tour })), /audience/);
+    const run = path.join(dir, 'out', 'shop-t', '20260101-000000-tour');
+    fs.mkdirSync(run, { recursive: true });
+    fs.writeFileSync(path.join(run, 'tour.json'), JSON.stringify({ name: 't', scenes: [] }));
+    const refused = await call('aft_retell', { tour: 'out/shop-t/20260101-000000-tour/tour.json', audience: 'sales' });
+    assert.equal(refused.result.isError, true);
+    assert.match(textOf(refused), /can't write/);
+  });
+
+  test('aft_list audiences', async () => {
+    assert.deepEqual(jsonOf(await call('aft_list', { kind: 'audiences' })).data.argv, ['audiences']);
+    assert.deepEqual(jsonOf(await call('aft_list', { kind: 'audiences', platform: 'shop' })).data.argv, ['audiences', '--platform', 'shop']);
+  });
+
   test('http sessions are named after the user, and probes use the one they started', async () => {
     const s = await call('aft_session', { action: 'start', platform: 'shop', target: 'qa', wait: 30 });
     assert.deepEqual(jsonOf(s).data.argv, ['session', 'start', '--session', 'ann-shop-qa-anon', '--platform', 'shop', '--target', 'qa']);

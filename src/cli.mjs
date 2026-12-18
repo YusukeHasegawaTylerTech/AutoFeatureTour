@@ -5,6 +5,7 @@
 //   aft generate --story <file|text> [--platform <name> | --base-url <url>] [--llm claude] [--style verification|demo|training] [--prompt ...]
 //   aft validate <tour.json> | --script <tour.json>   dry run: checks every step resolves, nothing recorded
 //   aft run      <tour.json|tour.mjs>                 record the video (render --record)
+//   aft run      <tour.json> --audience sales[,engineering,…]   one video per audience (out/<name>-<audience>/<run>/)
 //   aft run      <tour.json> --reuse [<run folder>]   take unchanged browser scenes' footage from an earlier run (default:
 //                                                    the newest finished one); none changed: the browser isn't started;
 //                                                    --record-again 3,5: record those scenes (and what follows) anyway
@@ -72,6 +73,15 @@
 //   aft mcp      token add <user> | list | revoke <user>   the HTTP server's tokens (.mcp-server/tokens.json, hashed)
 //   aft findings <run folder> [--from <doc.md>]       (re)write <run>/findings/: the spike summary (findings.md, findings.json aft-findings/1)
 //   aft voices   [--try <name>] [--speech piper]     the installed narrators (tour "voice", a scene's "voice", --voice; short names work)
+//   aft voices   --try [<name>] [--audience a] [--rate n] [--say "text"] [--no-play]   speak a sample line (--say, else the
+//                                                    audience's sample) in that voice and rate: out/voices/<run>/sample.wav,
+//                                                    played on Windows unless --no-play or --json
+//   aft audiences [--platform <name>] [<tour.json>]  who a video can be for: the built-ins (marketing, sales, engineering,
+//                                                    training, support, exec) and the platform's / tour's own
+//   aft retell   <tour.json> --audience a[,b] --llm claude [--scenes 2,3] [--force] [--model m]
+//                                                    write each scene's narration for those audiences into the tour
+//                                                    ("narrations", marked generated until reviewed); never touches steps
+//   aft retell   <tour.json> --audience a[,b] --accept [--scenes 2,3]   mark the generated variants reviewed (plain strings)
 //   aft voices   --install-piper [<voice>,…]         set up Piper (free local neural voices) in models/piper: a Python venv
 //                                                    with piper-tts, and the voices (default en_US-ljspeech-high); then --speech piper
 //   aft --list-voices | --help | --version
@@ -83,7 +93,7 @@
 // data | error); all logs go to stderr. Without it, stdout is human-readable.
 // Target selection: a tour names its platform (platforms/<name>/); --target <environment> (alias --env) and --role pick
 // among the platform's; --base-url <url> or BASE_URL override the URL. --platform <name> for generate/discover/login. Other flags:
-// --out <folder>, --name <run name>, --headed, --speech sapi|piper|silent, --voice, --rate, --tail, --no-captions,
+// --out <folder>, --name <run name>, --headed, --speech sapi|piper|silent, --voice, --voice-for role=voice[,…], --rate, --tail, --no-captions,
 // --captions file|soft|burn|off, --caption-style classic|bold|outline|box, --highlight [word|karaoke|box|off],
 // --chars-per-line N, --caption-lines N, --caption-words N (see "video.captions"),
 // --on-error fail|skip, --allow-draft (record a script that still has unresolved/empty scenes), --no-trim (keep long
@@ -94,6 +104,13 @@
 // Iterating on later scenes of a tour that creates data: aft run --from-stage [<name>] [--from-scene N] records only
 // scene N on, from a live aft stage of the tour (its browser state, {run.tag}, {vars.x}, pins); setup and the earlier
 // scenes aren't run again, so nothing is re-created (no "id already in use"); the stage's data is undone at stage end. Credentials: env vars or a .env file (never committed).
+// Audiences: --audience <a[,b,…]> on run, render, validate, generate and all: who the video is for (aft audiences lists
+// them). Each scene says its "narrations.<a>" (else its narration, with a warning), scenes the audience skips are off
+// camera, and its voice, rate and captions apply. One audience: out/<name>-<a>/<run>/, tour_<name>-<a>-<run>.mp4.
+// Several: one run folder and video each, in turn (--out <dir>: <dir>/<a>/); each after the first reuses the footage of
+// unchanged browser scenes from the earlier ones. generate/all --audience with --llm claude also write the variants.
+// Voices: scene "voice" → --voice → the audience's → the tour's / platform's → the system's; "@role" names a voice role
+// ("voices" in the platform or tour, an audience's "voices", --voice-for narrator=Jenny,customer=Guy).
 //
 // Every command writes into its own run folder, out/<name>/<YYYYMMDD-HHMMSS>-<id>/ (story id in the name when there
 // is one), never reused; out/<name>/latest.json and runs.jsonl are pointers only.
@@ -136,17 +153,19 @@ import { burnCaptions, concat, cutClips, duration, embedCaptions, muxScene, requ
 import { captionSettings, timeWords, videoCues, writeAss, writeVtt } from './captions.mjs';
 import { buildTimeline, earlierPhases, skipLabels, summaryLine as timeSummary, timelineSettings, writeTimelineAss } from './timeline.mjs';
 import { parseScript, spokenText } from './script.mjs';
-import { fingerprints, findSource, plan as reusePlan, sourceFingerprints, writeFingerprints } from './reuse.mjs';
+import { bestSource, fingerprints, findSource, plan as reusePlan, sourceFingerprints, writeFingerprints } from './reuse.mjs';
+import { applyAudience, audienceDefs, audienceDefsFor, audienceRunName, lengthWarning, listAudiences, parseAudienceList, resolveAudience } from './audiences.mjs';
+import { acceptNarrations, retell as retellTour } from './retell.mjs';
 import { runSteps, StepError, StopRun } from './steps.mjs';
 import { Ledger, openLedgers, parseAge, runInUse } from './ledger.mjs';
 import { expandTours, runBatch } from './batch.mjs';
 import { finishUndo, resetEnvironment } from './fixtures.mjs';
 import { leases as currentLeases, procToken, startHeartbeat, withLease } from './leases.mjs';
 import { CLASSES, classify, exitCode, Failure, summaryLine } from './failures.mjs';
-import { criteriaOf, finalize, progress } from './triage.mjs';
+import { audienceOf, criteriaOf, finalize, progress } from './triage.mjs';
 import { review as reviewOf } from './review.mjs';
 import { suggestFix } from './fix.mjs';
-import { defaultProvider, estimateSeconds, installPiper, listVoices, PROVIDERS, resolveVoice, speak } from './tts.mjs';
+import { defaultProvider, estimateSeconds, installPiper, listVoices, parseVoiceRoles, PROVIDERS, rateFor, resolveVoice, speak, voiceFor, voiceRoles } from './tts.mjs';
 import { log, newRunDir, num, parseArgs, run, sleep, videoName } from './util.mjs';
 import { codeRoot, homeRoot } from './home.mjs';
 import { setup as setupTools, trustSystemCertificates, useInstalledTools } from './setup-tools.mjs';
@@ -154,7 +173,8 @@ import { setup as setupTools, trustSystemCertificates, useInstalledTools } from 
 const toolRoot = homeRoot;   // the data: platforms/, out/, auth/, .sessions/ (AFT_HOME, else the checkout); code paths use codeRoot
 const ENGINE = new Set(['_', 'record', 'noRecord', 'out', 'clips', 'voice', 'rate', 'tail', 'noCaptions', 'captions', 'captionStyle', 'captionWords', 'highlight', 'charsPerLine', 'captionLines', 'listVoices', 'speech', 'name',
   'prompt', 'story', 'llm', 'model', 'maxScenes', 'maxPages', 'tour', 'include', 'exclude', 'manual', 'baseUrl', 'script', 'style',
-  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude', 'noWait', 'waitTimeout', 'parallel', 'bookends', 'noBookends', 'template', 'after']);
+  'headed', 'headless', 'target', 'help', 'version', 'allowDraft', 'from', 'write', 'slidesOnly', 'fromTour', 'update', 'try', 'zip', 'pause', 'fromStep', 'untilStep', 'fromStage', 'fromScene', 'platform', 'json', 'noTrim', 'reset', 'tag', 'olderThan', 'all', 'dryRun', 'validateOnly', 'stopOnFail', 'reuse', 'recordAgain', 'installPiper', 'timeline', 'noTimeline', 'timelineInclude', 'noWait', 'waitTimeout', 'parallel', 'bookends', 'noBookends', 'template', 'after',
+  'audience', 'voiceFor', 'accept', 'scenes', 'say', 'noPlay', 'force', 'reuseFrom']);
 const safeName = s => String(s).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'tour';
 
 /** A spike's write-up in the standard form (src/findings.mjs); `aft scratch --from findings.md` makes the deck from it. */
@@ -316,6 +336,7 @@ async function generateExplainer(args) {
   if (heuristic.dropped) log(`warning: --max-scenes ${max}: the last ${heuristic.dropped} section(s) of ${path.basename(docFile)} were left out`);
   if (!heuristic.scenes.length) throw new UsageError(`${args.from}: nothing to outline (no headings or text)`);
   const name = safeName(args.name ?? heuristic.meta.name ?? heuristic.title);
+  const names = audienceList(args);
   return withRun(name, args, 'generate', async out => {
     let title = heuristic.title, scenes = heuristic.scenes, by = 'outline';
     if (args.llm === 'claude') {
@@ -336,8 +357,9 @@ async function generateExplainer(args) {
     const tourFile = path.join(out, 'tour.json');
     fs.writeFileSync(tourFile, JSON.stringify(tour, null, 2) + '\n');
     fs.writeFileSync(path.join(out, 'script.md'), toScriptMarkdown(tour));
+    const retold = await retellGenerated(tourFile, names, out, args);
     log(`${scenes.length} slide scene(s) from ${path.basename(docFile)} (${by}); next: aft render "${tourFile}" (a preview), or aft run it`);
-    return { tour: tourFile, scenes: scenes.length, title, generatedBy: by };
+    return { tour: tourFile, scenes: scenes.length, title, generatedBy: by, ...(names ? { audiences: retold ?? names.map(n => ({ name: n, written: [], kept: [], skipped: [] })) } : {}) };
   });
 }
 
@@ -501,6 +523,136 @@ async function loadTour(file, args, { templates = 'fail' } = {}) {
 }
 
 const runName = (def, args) => args.name ?? (def.story?.id && !def.name.startsWith(def.story.id) ? `${def.story.id}-${def.name}` : def.name);
+
+// ---- Audiences and speakers (src/audiences.mjs, src/tts.mjs) -----------------------------------------------------
+
+/** The audiences --audience names ("sales,engineering"), or null without it. A bad name is a usage error. */
+function audienceList(args) {
+  if (args.audience === undefined) return null;
+  try { return parseAudienceList(args.audience); } catch (e) { throw new UsageError(`--audience: ${e.message}`); }
+}
+
+/** The audiences of a loaded tour by name (built-in < platform < tour); an unknown name is a usage error listing them. */
+function resolveAudiences(def, names) {
+  if (!def.raw) throw new UsageError('--audience needs a tour.json (a code tour has no narration per audience)');
+  let defs;
+  try { defs = audienceDefsFor(def, { toolRoot }); } catch (e) { throw new ConfigError(e.message); }
+  return names.map(n => { if (n === 'default') return null; try { return resolveAudience(n, defs); } catch (e) { throw new UsageError(e.message); } });
+}
+
+/** Applies an audience to a freshly loaded tour (narration, scenes, captions); its warnings go into def.warnings. */
+function useAudience(def, name) {
+  const [audience] = resolveAudiences(def, [name]);
+  if (!audience) return null;
+  const { warnings } = applyAudience(def, audience, { log });
+  for (const w of warnings) log(`warning: ${w}`);
+  def.warnings = [...(def.warnings ?? []), ...warnings];
+  return audience;
+}
+
+/** The tour file as written (not composed with its platform), or null. */
+function rawTourJson(def) {
+  if (!def.tourFile || !/\.json$/i.test(def.tourFile)) return null;
+  try { return JSON.parse(fs.readFileSync(def.tourFile, 'utf8')); } catch { return null; }
+}
+
+/** --voice-for narrator=Jenny,customer=Guy as { role: voice }; a malformed entry is a usage error. */
+function cliVoiceRoles(args) {
+  if (args.voiceFor === undefined) return {};
+  if (args.voiceFor === true) throw new UsageError('--voice-for takes role=voice pairs: --voice-for narrator=Jenny,customer=Guy');
+  try { return parseVoiceRoles(String(args.voiceFor)); } catch (e) { throw new UsageError(`--voice-for: ${e.message}`); }
+}
+
+/** def.voiceRoles: the platform's "voices" < the tour's < the audience's < --voice-for ("@role" voices look them up). */
+function useSpeaker(def, args) {
+  let platform;
+  if (def.platform) try { platform = loadPlatform(toolRoot, def.platform, { from: def.tourFile ? path.dirname(def.tourFile) : undefined }).platform.voices; } catch { /* the loader reported a bad platform already */ }
+  def.voiceRoles = voiceRoles({ platform, tour: def.tourFile ? rawTourJson(def)?.voices : def.voices, audience: def.audience, cli: cliVoiceRoles(args) });
+  return def.voiceRoles;
+}
+
+/** The class and exit code of an error, as main() reports them. */
+function classOf(e) {
+  return e instanceof UsageError || e instanceof ConfigError ? 'error' : e.failure ?? (e instanceof StepError ? 'script' : e instanceof UnreachableError ? 'unreachable' : classify(e));
+}
+
+/**
+ * Runs fn(def, dir, runName, args) once, or with --audience once per audience: the tour loaded afresh, the audience
+ * applied (src/audiences.mjs), the run named <name>-<audience>. Several audiences run in turn, each even when an
+ * earlier one failed; --out <dir> gives each <dir>/<audience>/. Unless --reuse, --from-stage, --from-step or
+ * --until-step chose otherwise, each audience after the first takes the footage of unchanged browser scenes from this
+ * command's earlier finished recordings (args.reuseFrom). One audience: fn's data plus "audience"; several:
+ * { audiences: [{ audience, runDir, ok, exitCode, class, video?, seconds?, error? }] }, and the first failure is thrown.
+ */
+async function forAudiences(args, file, fn, loadOpts = {}) {
+  const names = audienceList(args);
+  if (!names) { const loaded = await loadTour(file, args, loadOpts); return fn(loaded.def, loaded.dir, runName(loaded.def, args), args, loaded); }
+  if (names.length === 1) {
+    const loaded = await loadTour(file, args, loadOpts);
+    const { def, dir } = loaded;
+    useAudience(def, names[0]);
+    const r = await fn(def, dir, audienceRunName(runName(def, args), names[0]), args, loaded);
+    return { ...r, audience: names[0] };
+  }
+  // Every name is checked before the first run starts, so a typo in the last one doesn't cost the others.
+  resolveAudiences((await loadTour(file, args)).def, names);
+  const own = !args.reuse && !args.fromStage && !args.fromStep && !args.untilStep;
+  const results = [], finished = [];
+  let first = null;
+  for (const [i, name] of names.entries()) {
+    log(`audience ${name} (${i + 1} of ${names.length})`);
+    const a = { ...args, ...(args.out ? { out: path.join(path.resolve(String(args.out)), name) } : {}), ...(own && finished.length ? { reuseFrom: [...finished] } : {}) };
+    lastRunDir = null;
+    try {
+      const loaded = await loadTour(file, a, loadOpts);
+      const { def, dir } = loaded;
+      useAudience(def, name);
+      const r = await fn(def, dir, audienceRunName(runName(def, a), name), a, loaded);
+      results.push({ audience: name, runDir: r.runDir ?? lastRunDir, ok: true, exitCode: 0, class: 'ok', ...(r.video ? { video: r.video, seconds: r.seconds } : {}) });
+      if (r.video && a.record && r.runDir) finished.push(r.runDir);
+    } catch (e) {
+      const cls = classOf(e);
+      log(`audience ${name}: ${cls === 'error' ? 'error' : cls.toUpperCase()}: ${e.message.split('\n')[0]}`);
+      results.push({ audience: name, runDir: lastRunDir, ok: false, exitCode: CLASSES[cls]?.exit ?? 1, class: cls, error: e.message.split('\n')[0] });
+      first ??= { e, runDir: lastRunDir };
+    }
+  }
+  const data = { audiences: results };
+  if (!json) for (const r of results) console.log(`${r.ok ? '✔' : '✘'} ${r.audience.padEnd(14)} ${r.video ?? r.runDir ?? ''}${r.ok ? '' : `  ${r.class}: ${r.error}`}`);
+  if (first) { lastData = data; lastRunDir = first.runDir; throw Object.assign(first.e, { data }); }
+  return data;
+}
+
+/** Writes each audience's narration into a generated tour (aft retell), when --audience came with --llm claude. */
+async function retellGenerated(tourFile, names, outDir, args) {
+  if (!names) return null;
+  if (args.llm !== 'claude') {
+    log(`--audience ${names.join(',')} without --llm: the default narration will be used for ${names.length > 1 ? 'them' : 'it'} (aft retell "${tourFile}" --audience ${names.join(',')} --llm claude writes variants)`);
+    return null;
+  }
+  const def = loadTourJson(tourFile, { env: envOf(args), baseUrl: args.baseUrl, role: args.role, toolRoot });
+  const audiences = resolveAudiences(def, names).filter(Boolean);
+  if (!audiences.length) return null;
+  log(`writing the narration for ${audiences.map(a => a.name).join(', ')} with Claude (aft retell)`);
+  const r = await retellTour({ tourFile, def, audiences, force: !!args.force, outDir, model: args.model });
+  return r.audiences;
+}
+
+/** --scenes 2,3 as numbers (1-based), or undefined. */
+function sceneNumbers(args, count) {
+  if (args.scenes === undefined) return undefined;
+  const list = String(args.scenes).split(',').map(x => x.trim()).filter(Boolean);
+  if (args.scenes === true || !list.length || list.some(n => !/^\d+$/.test(n) || Number(n) < 1 || (count && Number(n) > count)))
+    throw new UsageError(`--scenes takes scene numbers${count ? `, 1 to ${count}` : ''}, comma-separated (got "${args.scenes}")`);
+  return list.map(Number);
+}
+
+/** Writes JSON over a file atomically: a temp file in the same folder, then a rename. */
+function writeJsonAtomic(file, doc) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}-${Date.now()}.tmp`);
+  fs.writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n');
+  fs.renameSync(tmp, file);
+}
 
 function scenesOf(def, tourDir) {
   // written: the scene's place in the file as written (null for inserted bookends); slide: as given (templates and
@@ -709,10 +861,16 @@ async function validate(def, tourDir, outDir, args, { templateProblems = [], tem
   }
   // The same review as a run's (src/review.mjs): evidence per criterion, findings, the story's decisions.
   const review = reviewOfReport();
-  const warnings = [...(def.warnings ?? []), ...slides.warnings];
+  const audience = audienceOf(def);
+  if (review && audience) review.audience = audience.name;
+  // An audience with a maxSeconds: the video's length from the narration (said at about 150 words a minute).
+  const long = def.audience ? lengthWarning(def) : null;
+  const warnings = [...(def.warnings ?? []), ...slides.warnings, ...(long && !(def.warnings ?? []).includes(long) ? [long] : [])];
+  if (long) log(`warning: ${long}`);
   if (warnings.length) lines.splice(3, 0, '', ...warnings.map(w => '⚠ ' + w));
   if (review) lines.splice(3, 0, '', `**${review.label}**${review.open ? ` · ${review.open} finding(s) to decide` : ''}`, ...review.evidence.map(e => `- AC${e.id}: ${e.strength} (${e.reasons.join('; ')})`));
-  fs.writeFileSync(path.join(outDir, 'validation.json'), JSON.stringify({ steps: report.length, failed: failed.length, blocking: blocking.length, report, review,
+  if (audience) lines.splice(1, 0, '', `Audience: ${audience.label}`);
+  fs.writeFileSync(path.join(outDir, 'validation.json'), JSON.stringify({ steps: report.length, failed: failed.length, blocking: blocking.length, audience, report, review,
     fixtures: ran.fixtures ?? [], artifacts: ran.artifacts ?? [], warnings }, null, 2));
   fs.writeFileSync(path.join(outDir, 'validation.md'), lines.join('\n') + '\n');
   console.log(lines.slice(2).join('\n'));
@@ -867,17 +1025,26 @@ function reuseFor(def, fp, args, outDir, speech, carry, scenes = []) {
   if (!fp) throw new UsageError('--reuse needs a tour.json (a code tour has no steps to compare)');
   if (carry) throw new UsageError('--reuse and --from-stage both pick what to record: use one');
   if (args.fromStep || args.untilStep) throw new UsageError('--reuse picks where recording starts: not with --from-step / --until-step');
-  let dir;
-  try { dir = findSource(args.reuse, outDir); } catch (e) { throw new UsageError(e.message); }
-  if (!dir) { log('reuse: no earlier finished recording of this tour; recording everything'); return null; }
-  let src;
-  try { src = sourceFingerprints(dir, f => loadTourJson(f, { env: envOf(args), baseUrl: args.baseUrl, role: args.role, toolRoot }), speech); }
-  catch (e) { log(`reuse: ${path.basename(dir)}'s tour can't be compared (${e.message.split('\n')[0]}); recording everything`); return null; }
-  if (!src) { log(`reuse: ${dir} has neither reuse.json nor a source/ tour; recording everything`); return null; }
-  if (!src.exact) log(`reuse: ${path.basename(dir)} was made before reuse.json: compared with its source/ tour, using today's platform files (fragments, fixtures)`);
   const force = args.recordAgain === undefined || args.recordAgain === true ? [] : String(args.recordAgain).split(',').map(x => x.trim()).filter(Boolean);
   if (force.some(n => !/^\d+$/.test(n) || !def.raw.scenes[n - 1])) throw new UsageError(`--record-again takes scene numbers, 1 to ${def.raw.scenes.length}, comma-separated (got "${args.recordAgain}")`);
-  const p = reusePlan(fp, src.fp, dir, { force });
+  const load = f => loadTourJson(f, { env: envOf(args), baseUrl: args.baseUrl, role: args.role, toolRoot });
+  let dir, p;
+  if (args.reuseFrom && !args.reuse) {
+    // Several audiences in one command: of the earlier audiences' recordings, the one that shares the most footage.
+    let best = null;
+    try { best = bestSource(fp, args.reuseFrom, { load, speech, force }); } catch (e) { log(`reuse: the earlier audiences' runs can't be compared (${e.message.split('\n')[0]}); recording everything`); }
+    if (!best) { log('reuse: no browser footage of an earlier audience fits this one (its narration or scenes differ from the start); recording everything'); return null; }
+    ({ dir, plan: p } = best);
+  } else {
+    try { dir = findSource(args.reuse, outDir); } catch (e) { throw new UsageError(e.message); }
+    if (!dir) { log('reuse: no earlier finished recording of this tour; recording everything'); return null; }
+    let src;
+    try { src = sourceFingerprints(dir, load, speech); }
+    catch (e) { log(`reuse: ${path.basename(dir)}'s tour can't be compared (${e.message.split('\n')[0]}); recording everything`); return null; }
+    if (!src) { log(`reuse: ${dir} has neither reuse.json nor a source/ tour; recording everything`); return null; }
+    if (!src.exact) log(`reuse: ${path.basename(dir)} was made before reuse.json: compared with its source/ tour, using today's platform files (fragments, fixtures)`);
+    p = reusePlan(fp, src.fp, dir, { force });
+  }
   if (p.all) {
     // No browser: the slides' captures must come from the earlier run too, each one shot the same way (its hash).
     const planned = plannedCaptures(scenes);
@@ -920,11 +1087,24 @@ function copyReusedImages(outDir, reuse) {
   fs.writeFileSync(path.join(outDir, 'captures.json'), JSON.stringify({ schema: 'aft-captures/1', captures }, null, 2) + '\n');
 }
 
-/** A run that reused every browser scene ran no checks: its report is the earlier run's, saying so. */
-function reportReuse(outDir, reuse) {
+/** Appends a warning to report.json (and report.md) after the run wrote them. */
+function noteWarning(outDir, warning) {
+  try {
+    const rj = path.join(outDir, 'report.json');
+    if (!fs.existsSync(rj)) return;
+    const r = JSON.parse(fs.readFileSync(rj, 'utf8'));
+    fs.writeFileSync(rj, JSON.stringify({ ...r, warnings: [...(r.warnings ?? []), warning] }, null, 2));
+    fs.appendFileSync(path.join(outDir, 'report.md'), `\n⚠ ${warning}\n`);
+  } catch { /* the report is best effort here */ }
+}
+
+/** A run that reused every browser scene ran no checks: its report is the earlier run's, saying so (with this run's audience). */
+function reportReuse(outDir, reuse, def = {}) {
   const note = `No browser scene changed since ${reuse.dir}: its footage was reused and the app wasn't run, so the checks below are that run's.`;
   const old = (() => { try { return JSON.parse(fs.readFileSync(path.join(reuse.dir, 'report.json'), 'utf8')); } catch { return null; } })();
-  fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify({ ...(old ?? { schema: 'aft-report/1', result: 'PASSED' }), reusedFrom: reuse.dir,
+  const audience = audienceOf(def);
+  if (old?.review) old.review.audience = audience?.name;
+  fs.writeFileSync(path.join(outDir, 'report.json'), JSON.stringify({ ...(old ?? { schema: 'aft-report/1', result: 'PASSED' }), audience, reusedFrom: reuse.dir,
     reused: reuse.scenes.map(s => ({ scene: s.id, from: s.from })), warnings: [note, ...(old?.warnings ?? [])] }, null, 2));
   const md = fs.existsSync(path.join(reuse.dir, 'report.md')) ? fs.readFileSync(path.join(reuse.dir, 'report.md'), 'utf8') : '';
   fs.writeFileSync(path.join(outDir, 'report.md'), `> ${note}\n\n${md}`);
@@ -944,6 +1124,8 @@ async function render(def, tourDir, outDir, args) {
     return { slides: Object.values(r.files), sheet: r.sheet, warnings: r.warnings };
   }
   requireFfmpeg();
+  // Voice roles ("@customer"), before any voice is resolved or fingerprinted.
+  useSpeaker(def, args);
   // Checked before anything is spoken or recorded, so a bad value fails at once.
   let cap;
   try { cap = captionSettings(def.video, args); } catch (e) { throw new UsageError(e.message); }
@@ -964,13 +1146,17 @@ async function render(def, tourDir, outDir, args) {
   for (const s of post) s.pending = true;
   expandScenes(filmed.filter(s => s.slide && !post.includes(s)), bindFor(def, scenes, outDir), { tourDir, outDir });
   writeScript(outDir, scenes);
-  // Which voice says each scene: the scene's own "voice", else --voice, else the tour's (or its platform's); names
-  // may be short ("Zira"). Checked before anything is spoken, so a typo fails at once with the installed list.
+  // Which voice says each scene (src/tts.mjs voiceFor): the scene's own "voice", else --voice, else the audience's,
+  // else the tour's (or its platform's); "@role" is a voice role (def.voiceRoles); names may be short ("Zira").
+  // Checked before anything is spoken, so a typo fails at once with the installed list.
+  const speaker = s => ({ scene: s, cli: args.voice, audience: def.audience, tour: def.voice, roles: def.voiceRoles });
   const voiceOf = async s => {
-    const v = s.voice ?? (args.voice === 'silent' ? undefined : args.voice) ?? def.voice;
+    let v;
+    try { v = voiceFor(speaker(s)); } catch (e) { throw new ConfigError(`${s.id}: ${e.message}`); }
+    const fromCli = s.voice == null && args.voice != null && args.voice !== 'silent';
     try { return await resolveVoice(v, { provider }); } catch (e) {
       // A tour's or scene's voice is usually a Windows one ("Zira"): with --speech piper, Piper's default voice says it.
-      if (provider === 'piper' && v !== args.voice) {
+      if (provider === 'piper' && !fromCli) {
         const fallback = await resolveVoice(undefined, { provider });
         log(`${s.id}: voice "${v}" isn't a Piper voice; ${fallback ?? 'the default'} says it (--voice picks one)`);
         return fallback;
@@ -978,7 +1164,7 @@ async function render(def, tourDir, outDir, args) {
       throw new ConfigError(`${s.voice ? `${s.id}: ` : ''}${e.message}`);
     }
   };
-  const rateOf = s => Number(s.rate ?? args.rate ?? def.rate ?? 0);
+  const rateOf = s => rateFor({ scene: s, cli: args.rate, audience: def.audience, tour: def.rate });
   for (const s of filmed) s.voiceName = await voiceOf(s);
   const used = [...new Set(filmed.map(s => s.voiceName ?? '(system default)'))];
   if (provider !== 'silent') log(`voice${used.length > 1 ? 's' : ''}: ${used.join(', ')}`);
@@ -997,9 +1183,15 @@ async function render(def, tourDir, outDir, args) {
 
   const clipsDir = path.resolve(args.clips ?? (args.record ? path.join(outDir, 'clips') : path.join(tourDir, 'clips', def.name)));
   // What each browser scene depends on (reuse.json), so a later --reuse can tell which footage still holds.
-  const speech = (s, d) => ({ voice: s.voice ?? (args.voice === 'silent' ? null : args.voice) ?? d.voice ?? null, rate: Number(s.rate ?? args.rate ?? d.rate ?? 0), tail: s.hold ?? tail });
+  // (As configured: names and roles, not resolved voices; a role that doesn't resolve is fingerprinted as written.)
+  const speech = (s, d) => {
+    const at = { scene: s, cli: args.voice, audience: d.audience, tour: d.voice, roles: d.voiceRoles };
+    let voice;
+    try { voice = voiceFor(at) ?? null; } catch { voice = s.voice ?? (args.voice === 'silent' ? null : args.voice) ?? d.voice ?? null; }
+    return { voice, rate: rateFor(at), tail: s.hold ?? tail };
+  };
   const fp = args.record && def.raw && def.needsBrowser !== false ? fingerprints(def, speech) : null;
-  const reuse = args.reuse && args.record && def.needsBrowser !== false ? reuseFor(def, fp, args, outDir, speech, carry, scenesOf(def, tourDir)) : null;
+  const reuse = (args.reuse || args.reuseFrom) && args.record && def.needsBrowser !== false ? reuseFor(def, fp, args, outDir, speech, carry, scenesOf(def, tourDir)) : null;
   const reused = new Map((reuse?.scenes ?? []).map(r => [r.id, r]));
   const oldTimings = reuse ? JSON.parse(fs.readFileSync(path.join(reuse.dir, 'timings.json'), 'utf8')) : null;
   // A reused scene: its old clip (already trimmed), its old mock and known-issue captions.
@@ -1025,7 +1217,7 @@ async function render(def, tourDir, outDir, args) {
     const byId = new Map(reuse.scenes.map(r => [r.from, r.id]));
     fs.writeFileSync(path.join(outDir, 'timings.json'), JSON.stringify({ ...oldTimings, reusedFrom: reuse.dir,
       scenes: oldTimings.scenes.filter(t => byId.has(t.id)).map(t => ({ ...t, id: byId.get(t.id) })) }, null, 2));
-    reportReuse(outDir, reuse);
+    reportReuse(outDir, reuse, def);
   } else if (args.record) {
     if (reuse) {
       // The unchanged scenes before the first changed one still run, to reach its state, but fast: their old clips
@@ -1123,6 +1315,9 @@ async function render(def, tourDir, outDir, args) {
   }
   if (timeline) writeTimeline(outDir, timeline, tls, { bar, finalSeconds: (Date.now() - clockAt.finalStart) / 1000 });
   const seconds = await duration(file);
+  // The audience's length limit, against the video as made.
+  const long = def.audience?.maxSeconds && seconds > Number(def.audience.maxSeconds) ? lengthWarning(def, seconds) : null;
+  if (long) { log(`warning: ${long}`); noteWarning(outDir, long); }
   console.log(`Done: ${file}  (${num(seconds)} s)`);
   return { video: file, seconds: +num(seconds) };
 }
@@ -1479,11 +1674,14 @@ const commands = {
     const story = readStory(args.story);
     if (args.converse) return startConversation(args, story);
     const url = targetUrl(args);
-    if (!story && !args.prompt) throw new UsageError('Usage: aft generate --story <file|text> [--base-url <url>] [--llm claude] [--style ...]');
+    if (!story && !args.prompt) throw new UsageError('Usage: aft generate --story <file|text> [--base-url <url>] [--llm claude] [--style ...] [--audience a[,b]]');
+    const names = audienceList(args);
     return withRun(args.name ?? storyName(story, url), args, 'generate', async out => {
       const { tour, tourFile } = await generateInto(out, args, { url, story, name: args.name ?? storyName(story, url) });
-      log(`next: review/edit it, then  aft validate "${tourFile}"  and  aft run "${tourFile}"`);
-      return { tour: tourFile, scenes: tour.scenes.length, draft: !!tour.draft };
+      // --audience with --llm claude: each audience's narration, written into the tour (aft retell), for review.
+      const retold = await retellGenerated(tourFile, names, out, args);
+      log(`next: review/edit it, then  aft validate "${tourFile}"  and  aft run "${tourFile}"${names ? ` --audience ${names.join(',')}` : ''}`);
+      return { tour: tourFile, scenes: tour.scenes.length, draft: !!tour.draft, ...(names ? { audiences: retold ?? names.map(n => ({ name: n, written: [], kept: [], skipped: [] })) } : {}) };
     });
   },
 
@@ -1558,19 +1756,30 @@ const commands = {
       console.log(`✔ ${file} matches schemas/${type}.schema.json`);
       return { file, type, problems: [] };
     }
-    const { def, dir, templateProblems: problems, templateWarnings: tw } = await loadTour(file, args, { templates: 'report' });
-    if (args.reset) await commands.reset({ ...args, _: ['reset'], platform: def.platform, tour: file, target: envOf(args) ?? def.env, name: undefined });
-    const r = await withRun(runName(def, args), args, 'validate', out => withFindings(def, out, 'validated', () => validate(def, dir, out, args, { templateProblems: problems, templateWarnings: tw })));
-    if (r.blocking) { lastData = r; throw new StepError(`${r.blocking} step(s) can't be resolved; see validation.md in the run folder`); }
-    return r;
+    if (args.reset) {
+      const { def } = await loadTour(file, args, { templates: 'report' });
+      await commands.reset({ ...args, _: ['reset'], platform: def.platform, tour: file, target: envOf(args) ?? def.env, name: undefined });
+    }
+    // --audience a[,b]: one dry run per audience (its narration, scenes and length), each in its own run folder.
+    // Template problems are listed with the rest of validate's findings (templates: 'report'), not thrown.
+    return forAudiences(args, file, async (def, dir, name, a, loaded) => {
+      const r = await withRun(name, a, 'validate', out => withFindings(def, out, 'validated', () => validate(def, dir, out, a, { templateProblems: loaded.templateProblems, templateWarnings: loaded.templateWarnings })));
+      if (r.blocking) { lastData = r; throw new StepError(`${r.blocking} step(s) can't be resolved; see validation.md in the run folder`); }
+      return r;
+    }, { templates: 'report' });
   },
 
   async run(args) { return commands.render({ ...args, record: true }); },
 
   async render(args) {
-    const { def, dir } = await loadTour(args.script ?? args._[1], args);
-    if (args.reset) await commands.reset({ ...args, _: ['reset'], platform: def.platform, tour: args.script ?? args._[1], target: envOf(args) ?? def.env, name: undefined });
-    return withRun(runName(def, args), args, args.record ? 'run' : 'render', out => withFindings(def, out, args.slidesOnly ? 'previewed' : args.record ? 'recorded' : 'rendered', () => render(def, dir, out, args)));
+    const file = args.script ?? args._[1];
+    if (args.reset) {
+      const { def } = await loadTour(file, args);
+      await commands.reset({ ...args, _: ['reset'], platform: def.platform, tour: file, target: envOf(args) ?? def.env, name: undefined });
+    }
+    // --audience a[,b]: one video per audience, each in its own run folder (out/<name>-<audience>/), in turn.
+    return forAudiences(args, file, (def, dir, name, a) => withRun(name, a, a.record ? 'run' : 'render',
+      out => withFindings(def, out, a.slidesOnly ? 'previewed' : a.record ? 'recorded' : 'rendered', () => render(def, dir, out, a))));
   },
 
   async all(args) {
@@ -1578,19 +1787,28 @@ const commands = {
     const url = targetUrl(args);
     if (!url) throw new UsageError('aft all needs the app: --base-url <url> (or BASE_URL). Example: aft all --story story.md --base-url https://qa.example.com/ --llm claude [--tour app.tour.json for login/hooks]');
     const name = args.name ?? storyName(story, url);
+    const names = audienceList(args);
     let blocking = 0;
     const r = await withRun(name, args, 'all', async out => {
       const { tour, tourFile } = await generateInto(out, args, { url, story, name });
       if (tour.draft) throw new StepError(`the generated script is a draft and wasn't recorded: edit ${tourFile}, then aft validate / aft run it`);
+      const retold = await retellGenerated(tourFile, names, out, args);
       const { def } = await loadTour(tourFile, args);
       const v = await validate(def, out, out, args);
       blocking = v.blocking;
       if (blocking) return { tour: tourFile, validation: v.report, blocking };
+      // --audience: the videos are made below, one run folder per audience (out/<name>-<audience>/).
+      if (names) return { tour: tourFile, validation: v.report, ...(retold ? { retold } : {}) };
       // The dry run used its own browser session; the recording starts fresh.
       return { tour: tourFile, ...(await render(def, out, out, { ...args, record: true })) };
     });
     if (blocking) { lastData = r; throw new StepError(`${blocking} step(s) can't be resolved; fix tour.json (see validation.md), then aft run it`); }
-    return r;
+    if (!names) return r;
+    const generated = { tour: r.tour, validation: r.validation, generateRun: r.runDir };
+    lastData = generated;
+    const runs = await forAudiences({ ...args, record: true, name: args.name ?? undefined }, r.tour, (def, dir, n, a) => withRun(n, a, 'run',
+      out => withFindings(def, out, 'recorded', () => render(def, dir, out, a))));
+    return { ...generated, ...runs };
   },
 
   async discover(args) {
@@ -1946,8 +2164,63 @@ const commands = {
   },
 
   /**
+   * `aft retell <tour.json> --audience a[,b] --llm claude [--scenes 2,3] [--force]`: each scene's narration for those
+   * audiences, written by Claude into the tour file in place ("narrations": { "<a>": { "text", "generated": true,
+   * "basedOn" } }), never touching steps, checks or criteria (src/retell.mjs). A reviewed variant (a plain string) is kept
+   * unless --force. `--accept` (no LLM) marks the generated variants reviewed: plain strings.
+   */
+  async retell(args) {
+    const file = args._[1] ?? args.script;
+    const usage = 'Usage: aft retell <tour.json> --audience a[,b] --llm claude [--scenes 2,3] [--force] [--model m]  ·  aft retell <tour.json> --audience a[,b] --accept [--scenes 2,3]';
+    if (!file || !/\.json$/i.test(String(file))) throw new UsageError(usage);
+    const names = audienceList(args);
+    if (!names) throw new UsageError(`aft retell needs --audience a[,b] (aft audiences lists them)\n${usage}`);
+    if (!args.accept && args.llm !== 'claude') throw new UsageError(`aft retell writes the narration with Claude: give --llm claude (or --accept to mark generated variants reviewed)\n${usage}`);
+    if (names.includes('default')) throw new UsageError('"default" is the scene\'s own narration: retell writes variants for named audiences only');
+    const { def } = await loadTour(file, args);
+    const audiences = resolveAudiences(def, names);
+    const scenes = sceneNumbers(args, def.raw.scenes.length);
+    const tourFile = path.resolve(String(file));
+    return withRun(runName(def, args), args, 'retell', async out => {
+      if (args.accept) {
+        let tour = JSON.parse(fs.readFileSync(tourFile, 'utf8'));
+        const byAudience = {};
+        for (const a of audiences) { const r = acceptNarrations(tour, a.name, scenes); tour = r.tour; byAudience[a.name] = r.accepted; }
+        writeJsonAtomic(tourFile, tour);
+        const accepted = [...new Set(Object.values(byAudience).flat())].sort((x, y) => x - y);
+        for (const [n, list] of Object.entries(byAudience)) log(`${n}: ${list.length ? `scenes ${list.join(', ')} marked reviewed` : 'no generated narration to accept'}`);
+        return { tour: tourFile, accepted, byAudience };
+      }
+      const r = await retellTour({ tourFile, def, audiences, scenes, force: !!args.force, outDir: out, model: args.model });
+      for (const a of r.audiences) log(`${a.name}: wrote scenes ${a.written.join(', ') || 'none'}${a.kept.length ? `; kept reviewed ${a.kept.join(', ')} (--force rewrites them)` : ''}${a.skipped.length ? `; skipped ${a.skipped.join(', ')}` : ''}`);
+      if (!json) console.log(`${tourFile}\nreview the "narrations" (marked "generated"), then  aft retell "${tourFile}" --audience ${names.join(',')} --accept  and  aft run "${tourFile}" --audience ${names.join(',')}`);
+      return r;
+    });
+  },
+
+  /** `aft audiences [--platform p] [<tour.json>]`: the built-in audiences and the platform's / tour's own (src/audiences.mjs). */
+  async audiences(args) {
+    const file = args._[1] ?? args.script;
+    let defs;
+    if (file) {
+      const { def } = await loadTour(file, args);
+      if (!def.raw) throw new UsageError('aft audiences reads a tour.json (a code tour has no audiences)');
+      try { defs = audienceDefsFor(def, { toolRoot }); } catch (e) { throw new ConfigError(e.message); }
+    } else if (args.platform) {
+      let p;
+      try { p = loadPlatform(toolRoot, args.platform); } catch (e) { throw new UsageError(e.message); }
+      defs = audienceDefs({ platform: p.platform.audiences });
+    } else defs = audienceDefs();
+    const list = listAudiences(defs);
+    if (!json) for (const a of list) console.log(`${a.name.padEnd(14)} ${String(a.label).padEnd(14)} ${String(a.source).padEnd(22)} ${a.tone ?? ''}`);
+    return { audiences: list };
+  },
+
+  /**
    * `aft voices [--try "<name>"] [--speech piper]`: the installed narrators; --try resolves a short name ("Zira") to
-   * one. `--install-piper [<voice>,…]` sets Piper up (models/piper) and downloads those voices.
+   * one. With --audience or --say it also speaks a sample line in that voice and rate (out/voices/<run>/sample.wav),
+   * played on Windows unless --no-play or --json. `--install-piper [<voice>,…]` sets Piper up (models/piper) and
+   * downloads those voices.
    */
   async voices(args) {
     if (args.installPiper) {
@@ -1959,11 +2232,38 @@ const commands = {
     const provider = args.speech ?? defaultProvider();
     if (!PROVIDERS.includes(provider)) throw new UsageError(`unknown speech provider "${provider}" (${PROVIDERS.join(', ')})`);
     const voices = await listVoices({ provider });
-    if (args.try) {
+    const sample = args.audience !== undefined || (args.say !== undefined && args.say !== true);
+    if (args.try || sample) {
+      // The audience's voice and rate (built-in, or the platform's with --platform): scene → --try → audience.
+      let audience = null;
+      if (args.audience !== undefined) {
+        const names = audienceList(args);
+        if (names.length > 1) throw new UsageError('voices --try speaks for one audience at a time');
+        let defs;
+        if (args.platform) { try { defs = audienceDefs({ platform: loadPlatform(toolRoot, args.platform).platform.audiences }); } catch (e) { throw new UsageError(e.message); } }
+        else defs = audienceDefs();
+        if (names[0] !== 'default') try { audience = resolveAudience(names[0], defs); } catch (e) { throw new UsageError(e.message); }
+      }
+      const want = typeof args.try === 'string' ? args.try : undefined;
       let voice;
-      try { voice = await resolveVoice(String(args.try), { provider }); } catch (e) { throw new UsageError(e.message); }
-      if (!json) console.log(voice);
-      return { voices, voice };
+      try { voice = await resolveVoice(voiceFor({ scene: {}, cli: want, audience, roles: voiceRoles({ audience, cli: cliVoiceRoles(args) }) }), { provider }); }
+      catch (e) { throw new UsageError(e.message); }
+      if (!sample) { if (!json) console.log(voice); return { voices, voice }; }
+      const rate = rateFor({ scene: {}, cli: args.rate === true ? undefined : args.rate, audience });
+      if (!Number.isFinite(rate) || rate < -10 || rate > 10) throw new UsageError(`--rate takes a number from -10 to 10 (got "${args.rate}")`);
+      const text = args.say !== undefined && args.say !== true ? String(args.say)
+        : audience?.sample ?? `This is ${voice ?? 'the default voice'}, speaking for ${audience?.label ?? 'everyone'}.`;
+      return withRun('voices', args, 'voices', async out => {
+        const wav = path.join(out, 'sample.wav');
+        try { await speak({ text: spokenText(text), wav, voice, rate, provider }); }
+        catch (e) { throw new Failure('tooling', `couldn't speak the sample (${provider}): ${e.message.split('\n')[0]}`); }
+        log(`sample: ${wav} (${voice ?? 'the default voice'}, rate ${rate}${audience ? `, for ${audience.label}` : ''})`);
+        if (process.platform === 'win32' && !args.noPlay && !json) {
+          await run('powershell.exe', ['-NoProfile', '-Command', `(New-Object Media.SoundPlayer '${wav.replace(/'/g, "''")}').PlaySync()`]).catch(e => log(`couldn't play it (${e.message.split('\n')[0]}); open ${wav}`));
+        }
+        if (!json) console.log(wav);
+        return { voice: voice ?? null, wav, audience: audience?.name ?? null, rate, text, provider };
+      });
     }
     if (!json) console.log(voices.length ? voices.join('\n') : `no installed voices (speech provider: ${provider}); ${provider === 'piper' ? 'aft voices --install-piper sets them up, or ' : ''}use --speech silent`);
     return { voices, provider };
@@ -2246,7 +2546,7 @@ async function main() {
 
 main().catch(e => {
   // Exit codes come from one table (src/failures.mjs); usage/config errors and drafts are classified here.
-  const cls = e instanceof UsageError || e instanceof ConfigError ? 'error' : e.failure ?? (e instanceof StepError ? 'script' : e instanceof UnreachableError ? 'unreachable' : classify(e));
+  const cls = classOf(e);
   const code = CLASSES[cls]?.exit ?? 1;
   if (cls === 'error' && !(e instanceof UsageError) && !(e instanceof ConfigError)) console.error(e.stack ?? e);
   // Config errors (schema problems) list every problem, one per line; the rest are one line.

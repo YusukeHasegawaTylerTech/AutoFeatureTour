@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fingerprints, plan, preview } from '../src/reuse.mjs';
+import { bestSource, defaultSpeech, fingerprints, plan, preview } from '../src/reuse.mjs';
+import { applyAudience, audienceDefs, resolveAudience } from '../src/audiences.mjs';
 
 const speech = (s, d) => ({ voice: s.voice ?? d.voice ?? null, rate: s.rate ?? 0, tail: s.hold ?? 0.75 });
 const tour = (scenes, extra = {}) => ({ raw: { baseUrl: 'http://x/', scenes, ...extra }, pronounce: {}, env: 'local' });
@@ -67,4 +68,65 @@ test('reuse: a scene whose clip is missing is recorded', () => {
   const dir = runWith(old);
   fs.rmSync(path.join(dir, 'clips', 'scene-01.mp4'));
   assert.equal(plan(fingerprints(tour([browser(1)]), speech), old, dir).scenes.length, 0);
+});
+
+test('reuse: declaring audiences or voice roles in the tour is presentation', () => {
+  const old = fingerprints(tour([browser(1)]), speech);
+  const fresh = fingerprints(tour([browser(1)], { audiences: { sales: { voice: 'Jenny' } }, voices: { customer: 'Guy' } }), speech);
+  assert.equal(fresh.context, old.context);
+  assert.equal(fresh.scenes[0].key, old.scenes[0].key);
+});
+
+/** A tour whose second scene has support and training variants, as loadTourJson returns it, with an audience applied. */
+function withAudience(name, support = 'Here is how to add one.') {
+  const scenes = [browser(1), { ...browser(2), narrations: { support, training: 'scene 2' } }];
+  const def = { ...tour(scenes), scenes: scenes.map((s, i) => ({ number: i + 1, title: s.title, narration: s.narration, offCamera: false })) };
+  if (name) applyAudience(def, resolveAudience(name, audienceDefs()));
+  return def;
+}
+
+test('reuse: a scene is recorded again only where the audience\'s spoken narration differs', () => {
+  const key = (name, n) => fingerprints(withAudience(name, n), defaultSpeech).scenes.map(s => s.key);
+  const plain = key(null), support = key('support');
+  // Support (no voice or rate of its own): scene 1 has no variant, so its footage is the default's; scene 2's isn't.
+  assert.equal(support[0], plain[0]);
+  assert.notEqual(support[1], plain[1]);
+  // The same narration keeps the key, whichever audience speaks it; different words change it.
+  assert.deepEqual(key('support', 'Same words.'), key('support', 'Same words.'));
+  assert.notEqual(key('support', 'Other words.')[1], key('support', 'Same words.')[1]);
+  const tour2 = withAudience(null); tour2.raw.scenes[1].narrations = { support: 'scene 2' };
+  applyAudience(tour2, resolveAudience('support', audienceDefs()));
+  assert.equal(fingerprints(tour2, defaultSpeech).scenes[1].key, plain[1]);
+  // An audience with a rate of its own (training: -1) says every scene differently.
+  assert.notEqual(key('training')[1], plain[1]);
+});
+
+/** A finished recording made from these fingerprints: run.json done, timings.json, clips/ and reuse.json. */
+function finished(fp) {
+  const dir = runWith(fp);
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ command: 'run', status: 'done' }));
+  fs.writeFileSync(path.join(dir, 'timings.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'reuse.json'), JSON.stringify(fp));
+  return dir;
+}
+
+test('reuse: bestSource picks the earlier run that covers the most scenes', () => {
+  const fresh = fingerprints(tour([browser(1), browser(2), browser(3)]), speech);
+  const one = finished(fingerprints(tour([browser(1), browser(2, 'x'), browser(3)]), speech));
+  const two = finished(fingerprints(tour([browser(1), browser(2), browser(3, 'y')]), speech));
+  const none = finished(fingerprints(tour([browser(1, 'z')]), speech));
+  const notDone = runWith(fresh); // clips but no run.json
+  const best = bestSource(fresh, [none, one, notDone, two], { speech });
+  assert.equal(best.dir, two);
+  assert.deepEqual(best.plan.scenes.map(s => s.id), ['scene-01', 'scene-02']);
+  assert.equal(bestSource(fresh, [none, notDone], { speech }), null);
+  assert.equal(bestSource(fresh, [], { speech }), null);
+});
+
+test('reuse: defaultSpeech takes the audience\'s voice and rate, and voice roles', () => {
+  assert.deepEqual(defaultSpeech({}, { voice: 'Mark', audience: { voice: 'Jenny', rate: 2 } }), { voice: 'Jenny', rate: 2, tail: 0.75 });
+  assert.deepEqual(defaultSpeech({ voice: 'Zira', hold: 1 }, { voice: 'Mark', audience: { voice: 'Jenny' } }), { voice: 'Zira', rate: 0, tail: 1 });
+  assert.equal(defaultSpeech({ voice: '@customer' }, { voiceRoles: { customer: 'Guy' } }).voice, 'Guy');
+  assert.equal(defaultSpeech({ voice: '@nobody' }, {}).voice, '@nobody');
+  assert.deepEqual(defaultSpeech({}, { voice: 'Mark', rate: -1 }), { voice: 'Mark', rate: -1, tail: 0.75 });
 });

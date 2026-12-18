@@ -901,6 +901,340 @@
       },
       "description": "Known issues (see the workaround definition). Platform rules apply everywhere; environments refine them by name."
     },
+    "audiences": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "not": {
+          "const": "default"
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "description": "An audience: who the video is for. Its tone guides the narration variants (aft retell writes them); its voice, rate, captions and scene rules apply when a run picks it with --audience. On a platform or tour, a built-in name refines the built-in key by key; a new name is a custom audience.",
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The name shown to people (\"Sales\"); default: the name, capitalized."
+          },
+          "description": {
+            "type": "string",
+            "description": "What this audience is, for people."
+          },
+          "tone": {
+            "type": "string",
+            "description": "How the narration speaks to them (aft retell gives it to the model): \"benefits and outcomes, in the customer's words; no internals\"."
+          },
+          "voice": {
+            "type": "string",
+            "description": "The narrator for this audience: an installed voice (short names work), or \"@role\" (a voice role). Between --voice and the tour's voice."
+          },
+          "rate": {
+            "description": "Speaking rate for this audience, -10 to 10. Between --rate and the tour's rate.",
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": -10,
+                "maximum": 10
+              },
+              {
+                "$ref": "common.schema.json#/$defs/placeholder"
+              }
+            ]
+          },
+          "voices": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Voice roles for this audience: role → voice (\"customer\": \"Guy\"); scenes use them as \"voice\": \"@customer\". Over the tour's and platform's \"voices\"; --voice-for wins."
+          },
+          "look": {
+            "enum": [
+              "plain",
+              "polished"
+            ],
+            "description": "How the video looks (data for the video look; not used by the engine yet)."
+          },
+          "captions": {
+            "type": "object",
+            "description": "Caption settings for this audience, over the tour's video.captions key by key (the same keys).",
+            "properties": {
+              "preset": {
+                "enum": [
+                  "classic",
+                  "bold",
+                  "outline",
+                  "box"
+                ],
+                "description": "A whole look at once; keys set beside it win. \"classic\" (default): sentence captions in a box. \"bold\": burned in, 2–6 words per cue on at most 2 lines of 22 characters, 0.8–2.5 s each, upper case, Segoe UI Black 72 px, white with a black outline, the spoken word yellow and popping 1.15×. \"outline\": the same with a heavier outline and no shadow. \"box\": a yellow box behind the spoken word, black text, 1.25×. --caption-style for one run."
+              },
+              "mode": {
+                "enum": [
+                  "file",
+                  "soft",
+                  "burn",
+                  "off"
+                ],
+                "description": "\"file\" (default): a .vtt beside the video. \"soft\": also a subtitle track inside the mp4. \"burn\": drawn into the picture (the .vtt is then captions.vtt, so players don't show it twice). \"off\": none (--no-captions)."
+              },
+              "maxCharsPerLine": {
+                "type": "integer",
+                "minimum": 10,
+                "description": "Characters per line at most (default 42); longer narration wraps onto more lines and cues."
+              },
+              "maxLines": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Lines per caption at most (default 2)."
+              },
+              "maxWords": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Words per caption at most (default 0: no limit)."
+              },
+              "minSeconds": {
+                "description": "A caption on screen for less than this is joined to the next one of its sentence, when the two still fit; the last one of a scene stays this long (default 0).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "maxSeconds": {
+                "description": "A caption that takes longer than this to say is split, and leaves the screen this long after it appeared rather than staying through a pause (default 0: no limit).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "highlight": {
+                "enum": [
+                  "off",
+                  "word",
+                  "karaoke",
+                  "box"
+                ],
+                "description": "Burned-in captions only: colour the word being said (\"word\"), every word said so far (\"karaoke\"), or put a box of highlightColor behind the word being said, its text in boxTextColor (\"box\"). Default off."
+              },
+              "highlightColor": {
+                "type": "string",
+                "description": "Colour of the highlighted word (or its box), #rrggbb (default #ffd54a).",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              "boxTextColor": {
+                "type": "string",
+                "description": "With highlight \"box\": the highlighted word's text colour, #rrggbb (default #000000).",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              "activeScale": {
+                "description": "With a highlight: how much bigger the word being said is drawn (default 1: not at all; 1.15 for a \"pop\").",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 3
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "popIn": {
+                "description": "Milliseconds the word being said takes to grow to activeScale (default 80).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "popOut": {
+                "description": "Milliseconds it takes to shrink back when the next word is said (default 120).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "color": {
+                "type": "string",
+                "description": "Text colour of burned-in captions, #rrggbb (default #ffffff).",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              "fontSize": {
+                "description": "Burned-in font size in pixels on a 1080p picture (default 46).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 12
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "font": {
+                "type": "string",
+                "description": "Burned-in font name (default Segoe UI). For a heavy weight name the face: \"Segoe UI Black\", \"Segoe UI Semibold\"."
+              },
+              "bold": {
+                "type": "boolean",
+                "description": "Burned-in text in bold (default false)."
+              },
+              "uppercase": {
+                "type": "boolean",
+                "description": "Burned-in text in capitals (default false); the .vtt keeps the narration as written."
+              },
+              "spacing": {
+                "description": "Extra space between letters of burned-in text, in pixels; negative is tighter (default 0).",
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "outline": {
+                "description": "Outline around burned-in letters, in pixels (default 0: none, the caption sits on a box instead, see background).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "outlineColor": {
+                "type": "string",
+                "description": "Colour of the outline, #rrggbb (default #000000).",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              "shadow": {
+                "description": "With an outline: drop shadow distance in pixels (default 0).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "position": {
+                "enum": [
+                  "bottom",
+                  "top"
+                ],
+                "description": "Where burned-in captions sit (default bottom); notes (simulated data, known issues) take the other edge."
+              },
+              "margin": {
+                "description": "Distance of burned-in captions from that edge, as a fraction of the picture's height (default 0.05).",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 0.5
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              },
+              "background": {
+                "description": "Opacity of the box behind burned-in captions, 0 (none) to 1 (default 0.55). Not drawn with an outline.",
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  {
+                    "$ref": "common.schema.json#/$defs/placeholder"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "maxSeconds": {
+            "description": "The video should be at most this long: validate (estimated) and run (measured) warn when it is longer.",
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              {
+                "$ref": "common.schema.json#/$defs/placeholder"
+              }
+            ]
+          },
+          "intro": {
+            "type": "boolean",
+            "description": "Open with an intro card (data for the slide templates; not used by the engine yet)."
+          },
+          "outro": {
+            "type": "string",
+            "description": "A closing line or call to action (\"Book a demo\"; data for the slide templates)."
+          },
+          "bookends": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Slide template names for the cards before and after the tour (\"title\", \"problem\", \"closing\"; data for the slide templates)."
+          },
+          "showChecks": {
+            "type": "boolean",
+            "description": "End with a \"Checks that ran\" slide listing every verify step."
+          },
+          "skipStyles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Scenes with one of these \"style\"s are left out of the video (still run and checked), unless the scene's \"audiences\" names this audience."
+          },
+          "sample": {
+            "type": "string",
+            "description": "The line aft voices --try --audience speaks."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Audiences (who a video is for): built-in names (marketing, sales, engineering, training, support, exec) refine the built-in key by key; new names add one. \"default\" is reserved (no audience). aft audiences lists them; --audience picks one or several."
+    },
+    "voices": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Voice roles: role → voice (\"narrator\": \"Jenny\", \"customer\": \"Guy\"). A scene says \"voice\": \"@customer\". The platform's, then the tour's, then the audience's, then --voice-for win."
+    },
     "data": {
       "type": "object",
       "description": "Values for {data.<key>} in login steps, fixtures and tours (credentials: username, password…). Strings may use {env:NAME}. Environment data overrides the platform data; fixture data overrides both."
