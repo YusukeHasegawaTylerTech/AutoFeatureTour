@@ -527,7 +527,7 @@ export async function previewSlide(scene, { tour = {}, dir = '.', platformDir, s
   resolveSlideUses([sc], { dir, platformDir });
   if (sc.slide?.template && !sc.title) sc.title = templateTitle(sc.slide.template, sc.slide);
   const scenes = (tour.scenes ?? []).map((s, i) => ({ id: sceneId(i), number: i + 1, written: i + 1, title: s.title ?? (s.slide?.template ? templateTitle(s.slide.template, s.slide) : ''),
-    slide: s.slide, offCamera: s.camera === false, browser: !isSlide(s) }));
+    slide: s.slide, offCamera: s.camera === false, browser: !isSlide(s) && s.camera !== false }));
   const ctx = bindContext({ story: tour.story ?? null, tour: { name: tour.name ?? null, platform: tour.platform ?? null }, run: { date: new Date().toISOString().slice(0, 10) },
     scenes, report: null, stills: {}, captures: {}, lenient: true });
   const id = sceneId(number - 1);
@@ -809,7 +809,9 @@ export function outline(markdown, { dir = '.', maxScenes } = {}) {
       if (finding && l.trim() && !/^\s{2,}\S/.test(l)) finding = null;
       // "Say:" starts the narration; the lines right after it (up to a blank line) continue it.
       if (SAY.test(l)) { flush(); say.push(l.replace(SAY, '').trim()); saying = true; continue; }
-      const d = l.match(DIRECTIVE);
+      // "Template:" is a directive only when it names a template; else it is prose ("Template: the email is sent twice.").
+      const d0 = l.match(DIRECTIVE);
+      const d = d0 && d0[1].toLowerCase() === 'template' && !TEMPLATE_NAMES.includes(d0[2].trim().toLowerCase()) ? null : d0;
       if (d) { flush(); saying = false; directives[d[1].toLowerCase()] = d[2].trim(); continue; }
       if (saying && l.trim() && !/^\s*([-*+]|\d+[.)]|>|\||!\[)/.test(l)) { say.push(l.trim()); continue; }
       saying = false;
@@ -913,9 +915,8 @@ export function outline(markdown, { dir = '.', maxScenes } = {}) {
     if (directives.note) slide.note = directives.note;
     if (directives.theme) slide.theme = directives.theme.toLowerCase() === 'light' ? 'light' : 'dark';
     if (directives.accent) slide.accent = directives.accent;
-    // "Template: criteria": a standard slide (src/slide-templates.mjs); an unknown name stays as written, for
-    // validate to report.
-    if (directives.template) { const name = directives.template.trim(); slide.template = TEMPLATE_NAMES.includes(name.toLowerCase()) ? name.toLowerCase() : name; }
+    // "Template: criteria": a standard slide (src/slide-templates.mjs); only a known name is a directive (see above).
+    if (directives.template) slide.template = directives.template.trim().toLowerCase();
     // Spoken: the Say lines, else the prose and points as written.
     let narration;
     if (say.length) { narration = say.join(' '); said = true; }

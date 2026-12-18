@@ -973,7 +973,7 @@ that isn't there stops the run with the scene, the field and the key: `scene-03 
 (the tour has no story.id)` (`{audience}` may be empty). The UI's slide preview shows it as `‹story.id›` instead.
 
 **Images.** `image` is a file (relative to the tour) or an object; `images` holds several (1 to 6; `gallery` is for 2
-to 4, and validate warns about an overfull gallery or a before-after without two). An image object has exactly one of
+to 4: validate, run and render warn about an overfull gallery or a before-after without two, and draw it). An image object has exactly one of
 `file`, `capture` or `still`, plus `label` (over it: "Before"), `caption` (under it), `fit` (`contain`, the default:
 all of it, letterboxed; `cover`: fills its frame), `crop` (show only this part) and `zoom` (an inset magnified view
 of a part; `true`: of the highlight, else the first annotation box). Boxes are `{ "x", "y", "w", "h" }`, fractions

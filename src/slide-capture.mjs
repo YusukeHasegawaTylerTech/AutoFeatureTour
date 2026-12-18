@@ -144,7 +144,7 @@ export async function takeCaptures(t, scene, { sceneId, baseUrl, opts = {}, outD
     const where = `${sceneId} capture ${index + 1}`;
     const entry = { scene: sceneId, step: '-', action: 'capture', kind: 'action', spec: { capture: spec.capture } };
     const started = Date.now();
-    let page = null, own = false;
+    let page = null, own = false, scroll = null;
     t.stepKey = `${sceneId}#capture-${index + 1}`;
     try {
       const cap = fillValues(spec.capture, t);
@@ -159,7 +159,11 @@ export async function takeCaptures(t, scene, { sceneId, baseUrl, opts = {}, outD
           throw e;
         });
         await settle(page, opts.ready);
-      } else page = t.page;
+      } else {
+        page = t.page;
+        // The run's own page: its scroll position is put back afterwards, so the next scene films what it would without the slide.
+        scroll = await page.evaluate(() => [window.scrollX, window.scrollY]).catch(() => null);
+      }
       const locate = async (target, what) => {
         try { return await resolve(page, target, { timeout: find }); }
         catch (e) {
@@ -202,6 +206,7 @@ export async function takeCaptures(t, scene, { sceneId, baseUrl, opts = {}, outD
       if (!dryRun) throw e instanceof StepError ? Object.assign(e, { failure: 'script', entry }) : e;
       log(`${where} FAILED: ${message}`);
     } finally {
+      if (!own && page && scroll) await page.evaluate(([x, y]) => window.scrollTo(x, y), scroll).catch(() => {});
       if (own && page) {
         const video = page.video?.();
         await page.close().catch(() => {});

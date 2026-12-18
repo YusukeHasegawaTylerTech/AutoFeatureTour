@@ -289,7 +289,9 @@ export function listTemplates() {
 // ---- Phase and checks --------------------------------------------------------------------------------------------
 
 const isSlideScene = s => !!s?.slide;
-const lastBrowser = scenes => (scenes ?? []).reduce((n, s, i) => (!isSlideScene(s) && s?.browser !== false ? i : n), -1);
+/** A filmed browser scene: not a slide, not off camera ("after the last browser scene" means after the last filmed one). */
+const isFilmedBrowser = s => !isSlideScene(s) && s?.browser !== false && !s?.offCamera && s?.camera !== false;
+const lastBrowser = scenes => (scenes ?? []).reduce((n, s, i) => (isFilmedBrowser(s) ? i : n), -1);
 const RESULT_KEY = /(?<!\{)\{result\.[a-zA-Z]+\}/;
 
 /** 'post' when a slide needs the run's results (or its stills and captures), else 'pre'. */
@@ -322,11 +324,7 @@ export function checkTemplates(scenes = [], { browser = true } = {}) {
     const allowed = new Set([...COMMON, ...t.fields.map(x => x.name)]);
     const unknown = Object.keys(s).filter(k => !allowed.has(k));
     if (unknown.length) out.push(`${at}: ${unknown.map(k => `"${k}"`).join(', ')} ${unknown.length > 1 ? 'are not fields' : 'is not a field'} of this template (it takes ${[...allowed].filter(k => k !== 'template' && k !== 'use').join(', ')})`);
-    const n = specsOf(s).length;
-    if (name === 'before-after' && n !== 2) out.push(`${at}: needs 2 images, before and after (has ${n})`);
-    if (name === 'gallery' && n > 4) out.push(`${at}: has ${n} images; a gallery shows 2 to 4`);
-    if (name === 'gallery' && n < 2) out.push(`${at}: has ${n} image${n === 1 ? '' : 's'}; a gallery shows 2 to 4 (use "screenshot" for one)`);
-    if (name === 'screenshot' && n < 1) out.push(`${at}: needs an image`);
+    if (name === 'screenshot' && specsOf(s).length < 1) out.push(`${at}: needs an image`);
     if (!browser) {
       if (name === 'results' || name === 'how-to') out.push(`${at}: needs browser scenes, and this tour has none`);
       for (const { spec } of specsOf(s)) {
@@ -334,6 +332,24 @@ export function checkTemplates(scenes = [], { browser = true } = {}) {
         if (k === 'capture' || k === 'still') { out.push(`${at}: a ${k} image needs browser scenes, and this tour has none`); break; }
       }
     }
+  });
+  return out;
+}
+
+/**
+ * Warnings about the template scenes of a tour (the slide is still drawn): a before-after without two images, a
+ * gallery of fewer than two or more than four. "scene-NN (template): …".
+ */
+export function templateWarnings(scenes = []) {
+  const out = [];
+  (scenes ?? []).forEach((scene, i) => {
+    const s = scene?.slide;
+    if (!s || typeof s !== 'object' || !TEMPLATES[s.template]) return;
+    const at = `${scene.id ?? sid(i)} (${s.template})`;
+    const n = specsOf(s).length;
+    if (s.template === 'before-after' && n !== 2) out.push(`${at}: needs 2 images, before and after (has ${n})`);
+    if (s.template === 'gallery' && n > 4) out.push(`${at}: has ${n} images; a gallery shows 2 to 4`);
+    if (s.template === 'gallery' && n < 2) out.push(`${at}: has ${n} image${n === 1 ? '' : 's'}; a gallery shows 2 to 4 (use "screenshot" for one)`);
   });
   return out;
 }
@@ -482,9 +498,10 @@ export function expandSlide(scene, ctx, { dir = '.' } = {}) {
   let slide;
   if (t) {
     const idx = (ctx.scenes ?? []).findIndex(s => s.id === info.scene);
-    const last = (ctx.scenes ?? []).reduce((n, s, i) => (s.browser ? i : n), -1);
+    const last = lastBrowser(ctx.scenes);
     const marks = raw.marks ?? 'auto';
-    info.ticks = marks === true || (marks === 'auto' && last >= 0 && idx > last);
+    // "auto" ticks only when there is a result to tick from (or a lenient preview); else the plain list.
+    info.ticks = marks === true || (marks === 'auto' && last >= 0 && idx > last && (!!ctx.result || !!ctx.lenient));
     const src = { ...authored, _images: images };
     const blocks = t.expand(src, ctx, info);
     const common = Object.fromEntries(['note', 'reveal', 'dim', 'theme', 'accent'].filter(k => authored[k] != null).map(k => [k, authored[k]]));

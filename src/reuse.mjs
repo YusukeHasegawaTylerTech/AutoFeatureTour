@@ -18,7 +18,7 @@ const SCHEMA = 'aft-reuse/1';
 
 /** Keys of a composed tour that don't change what the browser does or shows. */
 const PRESENTATION = new Set(['$schema', 'name', 'title', 'description', 'story', 'review', 'findings', 'slides', 'style', 'comment',
-  'voice', 'rate', 'pronounce', 'scenes', 'video', 'stage', 'warnings']);
+  'voice', 'rate', 'pronounce', 'scenes', 'video', 'stage', 'warnings', 'bookends', 'audience']);
 
 const hash = v => crypto.createHash('sha256').update(typeof v === 'string' ? v : stable(v)).digest('hex').slice(0, 16);
 

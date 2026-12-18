@@ -8,7 +8,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
-  BindError, TEMPLATES, TEMPLATE_NAMES, bind, bindContext, bookendScenes, checkTemplates, countWords, expandSlide, listTemplates,
+  BindError, TEMPLATES, TEMPLATE_NAMES, bind, bindContext, bookendScenes, checkTemplates, countWords, templateWarnings, expandSlide, listTemplates,
   newTemplateScene, remapBox, slidePhase, templateTitle,
 } from '../src/slide-templates.mjs';
 import { closePreview, imageSize, outline, previewSlide, renderSlides, slideHtml } from '../src/slides.mjs';
@@ -182,8 +182,8 @@ test('slidePhase: templates, marks, images and {result.*}', () => {
   assert.equal(slidePhase(app, [app]), 'pre');
 });
 
-test('checkTemplates: unknown fields, image counts, run-only templates without browser scenes', () => {
-  const p = checkTemplates([
+test('checkTemplates: unknown fields, run-only templates without browser scenes; image counts are warnings', () => {
+  const scenes = [
     { slide: { template: 'title', who: 'x' } },
     { slide: { template: 'before-after', images: [{ file: 'a.png' }] } },
     { slide: { template: 'gallery', images: Array(5).fill({ file: 'a.png' }) } },
@@ -193,15 +193,19 @@ test('checkTemplates: unknown fields, image counts, run-only templates without b
     { slide: { template: 'nope' } },
     { slide: { template: 'problem', who: 'w', goal: 'g', body: 'b', kicker: 'k' } },
     { title: 'plain', slide: { bullets: ['a'] } },
-  ], { browser: false });
+  ];
+  const p = checkTemplates(scenes, { browser: false });
   assert.match(p[0], /^scene-01 \(title\): "who" is not a field of this template/);
-  assert.match(p[1], /^scene-02 \(before-after\): needs 2 images/);
-  assert.match(p[2], /^scene-03 \(gallery\): has 5 images; a gallery shows 2 to 4/);
-  assert.match(p[3], /^scene-04 \(gallery\): has 1 image;/);
-  assert.match(p[4], /^scene-05 \(results\): needs browser scenes/);
-  assert.match(p[5], /^scene-06 \(screenshot\): a capture image needs browser scenes/);
-  assert.match(p[6], /^scene-07 \(nope\): unknown template/);
-  assert.equal(p.length, 7);
+  assert.match(p[1], /^scene-05 \(results\): needs browser scenes/);
+  assert.match(p[2], /^scene-06 \(screenshot\): a capture image needs browser scenes/);
+  assert.match(p[3], /^scene-07 \(nope\): unknown template/);
+  assert.equal(p.length, 4);
+  // The slide is still drawn: validate, run and render warn (AGENTS.md, the schema's "images").
+  const w = templateWarnings(scenes);
+  assert.match(w[0], /^scene-02 \(before-after\): needs 2 images/);
+  assert.match(w[1], /^scene-03 \(gallery\): has 5 images; a gallery shows 2 to 4/);
+  assert.match(w[2], /^scene-04 \(gallery\): has 1 image;/);
+  assert.equal(w.length, 3);
   assert.deepEqual(checkTemplates([{ slide: { template: 'results' } }, { steps: [] }], { browser: true }), []);
 });
 
@@ -282,8 +286,12 @@ test('outline: a Template: directive and a line of two images', () => {
   assert.equal(cmp.slide.template, 'before-after');
   assert.deepEqual(cmp.slide.images, [{ file: path.join(dir, 'a.png'), label: 'Old' }, { file: path.join(dir, 'b.png'), label: 'New' }]);
   assert.equal(cmp.narration, undefined); // the template's own
-  assert.equal(scenes.find(s => s.title === 'Odd').slide.template, 'Fancy'); // left as written: checkTemplates reports it
-  assert.match(checkTemplates(scenes)[0], /\(Fancy\): unknown template/);
+  // A "Template:" line that names no template is prose, not a directive: the slide keeps it and its narration.
+  const odd = scenes.find(s => s.title === 'Odd');
+  assert.equal(odd.slide.template, undefined);
+  assert.match(JSON.stringify(odd.slide), /Template: Fancy/);
+  assert.match(odd.narration, /Template: Fancy/);
+  assert.deepEqual(checkTemplates(scenes), []);
   assert.equal(scenes.find(s => s.title === 'AC').slide.template, 'criteria');
   const ex = expandSlide({ id: 'scene-02', ...cmp }, bindContext({}), { dir });
   assert.deepEqual(ex.slide.images.map(i => i.label), ['Old', 'New']);

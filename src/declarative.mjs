@@ -457,25 +457,29 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot, bookends } = 
           if (mocks.length) await runSteps(t, mocks, { ...opts, unpaced: true, scene: 'fixtures' });
           if (!carry) await setupBrowser(t, cfg.fixtureBrowser ?? [], { ledger, opts, log });
           let resumed = !carry;
+          // Stop points (range.scenes, range.step) and carry.fromScene count scenes as written in the file, as the UI
+          // and converse do: bookends have no number. stopAt: the position after written scene n (0: before any).
+          const stopAt = n => written.reduce((p, w, k) => (w != null && w <= n ? k + 1 : p), 0);
+          const fromAt = carry ? Math.max(0, written.indexOf(carry.fromScene)) : 0;
           for (const [i, s] of cfg.scenes.entries()) {
-            if (carry && i < carry.fromScene - 1) continue; // done by the stage: not in this run or its video
+            if (carry && i < fromAt) continue; // done by the stage: not in this run or its video
             // ctx.scenes may start later (--from-stage), so by number, not position.
             const id = ctx.scenes.find(x => x.number === i + 1)?.id ?? `scene-${String(i + 1).padStart(2, '0')}`;
             // The first scene after the stage starts where the stage left off, unless it opens its own url.
             if (!resumed) { resumed = true; if (!s.url && !isSlide(s) && !s.platform) await runSteps(t, [{ goto: carry.url }], { ...opts, unpaced: true, scene: `${id} (from stage)` }); }
             // A slide is drawn, not recorded (src/slides.mjs): nothing happens in the browser for it.
             if (isSlide(s)) {
-              if (ctx.range?.scenes !== undefined && i >= ctx.range.scenes) throw new StopRun(ctx.range.scenes ? `stopped after scene ${ctx.range.scenes}` : 'stopped after setup');
+              if (ctx.range?.scenes !== undefined && i >= stopAt(ctx.range.scenes)) throw new StopRun(ctx.range.scenes ? `stopped after scene ${ctx.range.scenes}` : 'stopped after setup');
               // Its images that capture the app: shot now, off camera (between scene windows, so never filmed).
               if (plannedCaptures([s]).length)
                 await takeCaptures(t, s, { sceneId: id, baseUrl: opts.baseUrl, opts, outDir: ctx.outDir, report: ctx.report, dryRun: ctx.dryRun, log });
               continue;
             }
             // A stage's stop point by scene: range.scenes = n runs the first n scenes (0: setup only).
-            if (ctx.range?.scenes !== undefined && i >= ctx.range.scenes)
+            if (ctx.range?.scenes !== undefined && i >= stopAt(ctx.range.scenes))
               throw new StopRun(ctx.range.scenes ? `stopped after scene ${ctx.range.scenes}` : 'stopped after setup');
             // range.step with range.scenes = n: scene n only up to that step of the script (fragments count as one).
-            const cut = ctx.range?.step && ctx.range.scenes === i + 1;
+            const cut = ctx.range?.step && ctx.range.scenes === written[i];
             const steps = cut ? (s.steps ?? []).filter((x, k) => (x.scriptStep ?? k + 1) <= ctx.range.step) : s.steps ?? [];
             const so = await on(s, id);
             if (s.url) await runSteps(t, [{ goto: s.url }], { ...so, unpaced: true, scene: `${id} (url)` });
@@ -486,7 +490,7 @@ export function loadTourJson(file, { env, baseUrl, role, toolRoot, bookends } = 
             } else await t.scene(id, () => runSteps(t, steps, { ...so, scene: id, criteria: s.criteria ?? [] }));
             await on({}, id); // back to the tour's own platform for what follows (cleanup, the next scene)
             ctx.progress?.();
-            if (cut) throw new StopRun(`stopped after scene ${i + 1} · step ${ctx.range.step}`);
+            if (cut) throw new StopRun(`stopped after scene ${written[i]} · step ${ctx.range.step}`);
           }
         } finally {
           // Browser cleanup (artifacts' cleanup steps, fixtures' cleanupSteps), off camera; also after a failed scene.

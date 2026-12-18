@@ -118,7 +118,7 @@ import { ConfigError, loadTourJson, materialize, missingCredentials } from './de
 import { check as checkSchema, schemaFor, schemaRef, schemasDir, schemaTypes, writeSchemaCopy } from './schema.mjs';
 import { writeFindings } from './findings.mjs';
 import { contactSheet, deckSettings, narrationWarnings, OUTLINE_SCHEMA, OUTLINE_SYSTEM, outline, renderSlides } from './slides.mjs';
-import { BindError, bindContext, checkTemplates, expandSlide, listTemplates, newTemplateScene, slidePhase } from './slide-templates.mjs';
+import { BindError, bindContext, checkTemplates, expandSlide, listTemplates, newTemplateScene, slidePhase, templateWarnings } from './slide-templates.mjs';
 import { plannedCaptures, readCaptures } from './slide-capture.mjs';
 import { appSettingsFor } from './cli-app.mjs';
 import { platformCommand } from './platform-cli.mjs';
@@ -466,8 +466,9 @@ const envOf = args => args.target ?? args.env;
 const bookendsOf = args => (args.noBookends || args.bookends === false || args.bookends === 'false' ? false : args.bookends ? true : undefined);
 
 /**
- * Template problems a tour has (src/slide-templates.mjs checkTemplates): unknown fields, a before-after without two
- * images, a gallery of more than four, results / how-to / captures in a tour with no browser scene.
+ * Template problems a tour has (src/slide-templates.mjs checkTemplates): unknown fields or templates, a screenshot
+ * with no image, results / how-to / captures in a tour with no browser scene. Image counts (a before-after without
+ * two, a gallery of more than four) are warnings only (templateWarnings): the slide is still drawn.
  */
 const templateProblems = def => (def.scenes ? checkTemplates(def.scenes, { browser: def.needsBrowser !== false }) : []);
 
@@ -480,7 +481,9 @@ async function loadTour(file, args, { templates = 'fail' } = {}) {
     // validate lists them with every other problem (templates: 'report'); run and render stop here.
     const problems = templateProblems(def);
     if (problems.length && templates === 'fail') throw new ConfigError(`${abs}: ${problems.length} slide template problem(s):\n  ${problems.join('\n  ')}`);
-    return { def, dir: path.dirname(abs), templateProblems: problems };
+    const warnings = def.scenes ? templateWarnings(def.scenes) : [];
+    if (templates === 'fail') for (const w of warnings) log(`⚠ ${w}`);
+    return { def, dir: path.dirname(abs), templateProblems: problems, templateWarnings: warnings };
   }
   // A code tour (the whole-tour escape hatch). With "platform", ctx.platformDir is that platform's folder, and its
   // platform.json supplies pronounce/voice/viewport/mask defaults.
@@ -659,7 +662,7 @@ function scriptIssues(raw) {
   return out;
 }
 
-async function validate(def, tourDir, outDir, args, { templateProblems = [] } = {}) {
+async function validate(def, tourDir, outDir, args, { templateProblems = [], templateWarnings: tw = [] } = {}) {
   if (def.scenes && !def.record) throw new UsageError('Nothing to validate');
   if (!def.raw) log('note: a .tour.mjs is code; validate runs it without recording but only reports errors it throws');
   const scenes = scenesOf(def, tourDir);
@@ -675,6 +678,8 @@ async function validate(def, tourDir, outDir, args, { templateProblems = [] } = 
   const pre = scenes.filter(s => !post.includes(s));
   expandScenes(pre.filter(s => s.slide), bindFor(def, scenes, outDir), { tourDir, outDir });
   const slides = await drawSlides(def, scenes, tourDir, outDir, { only: pre });
+  // Image counts a template doesn't expect (a gallery of five): warnings, the slide is still drawn.
+  slides.warnings = [...tw, ...(slides.warnings ?? [])];
   const ran = def.needsBrowser === false ? Object.assign([], { firings: [], mocks: [], fixtures: [], artifacts: [] })
     : await recordWith(def, tourDir, outDir, scenes, args, { dryRun: true });
   const report = [...issues, ...slides.entries, ...ran];
@@ -844,10 +849,14 @@ async function carryFromStage(def, args) {
   const fallback = p.setupOnly ? 1 : p.untilScene && !p.step ? p.untilScene + 1 : null;
   const fromScene = args.fromScene !== undefined ? Number(args.fromScene) : fallback;
   if (!fromScene) throw new UsageError(`stage ${name} stopped ${describePoint(p)}, partway through a scene: give --from-scene N (the first scene to record)`);
-  if (!Number.isInteger(fromScene) || fromScene < 1 || fromScene > def.raw.scenes.length) throw new UsageError(`--from-scene takes a scene number from 1 to ${def.raw.scenes.length} (got "${args.fromScene}")`);
+  // Scenes count as written in the file (bookends have no number), as the stage, the UI and converse count them.
+  const writtenCount = def.scenes ? def.scenes.filter(x => x.written != null).length : def.raw.scenes.length;
+  if (!Number.isInteger(fromScene) || fromScene < 1 || fromScene > writtenCount) throw new UsageError(`--from-scene takes a scene number from 1 to ${writtenCount} (got "${args.fromScene}")`);
   if (fallback && fromScene !== fallback) log(`warning: stage ${name} stopped ${describePoint(p)}, but recording starts at scene ${fromScene}: the state may not match what that scene expects`);
-  log(`from stage ${name} (${c.reached ?? describePoint(p)}): recording scenes ${fromScene}-${def.raw.scenes.length}`);
-  return { ...c, name, fromScene };
+  log(`from stage ${name} (${c.reached ?? describePoint(p)}): recording scenes ${fromScene}-${writtenCount}`);
+  // fromNumber: that scene's position among the scenes as loaded (bookends included).
+  const fromNumber = def.scenes?.find(x => x.written === fromScene)?.number ?? fromScene;
+  return { ...c, name, fromScene, fromNumber };
 }
 
 /**
@@ -946,7 +955,7 @@ async function render(def, tourDir, outDir, args) {
   const provider = args.speech ?? (args.voice === 'silent' ? 'silent' : defaultProvider());
   const carry = args.fromStage ? await carryFromStage(def, args) : null;
   // --from-stage: the scenes the stage already did are neither recorded nor in the video.
-  const scenes = scenesOf(def, tourDir).filter(s => !carry || s.number >= carry.fromScene);
+  const scenes = scenesOf(def, tourDir).filter(s => !carry || s.number >= (carry.fromNumber ?? carry.fromScene));
   // Off-camera scenes run (and are checked) but have no narration, clip or caption.
   const filmed = scenes.filter(s => !s.offCamera);
   // Slides filled in from the run's results (results, criteria with ticks, captures, stills, {result.*}) are spoken
@@ -1549,9 +1558,9 @@ const commands = {
       console.log(`✔ ${file} matches schemas/${type}.schema.json`);
       return { file, type, problems: [] };
     }
-    const { def, dir, templateProblems: problems } = await loadTour(file, args, { templates: 'report' });
+    const { def, dir, templateProblems: problems, templateWarnings: tw } = await loadTour(file, args, { templates: 'report' });
     if (args.reset) await commands.reset({ ...args, _: ['reset'], platform: def.platform, tour: file, target: envOf(args) ?? def.env, name: undefined });
-    const r = await withRun(runName(def, args), args, 'validate', out => withFindings(def, out, 'validated', () => validate(def, dir, out, args, { templateProblems: problems })));
+    const r = await withRun(runName(def, args), args, 'validate', out => withFindings(def, out, 'validated', () => validate(def, dir, out, args, { templateProblems: problems, templateWarnings: tw })));
     if (r.blocking) { lastData = r; throw new StepError(`${r.blocking} step(s) can't be resolved; see validation.md in the run folder`); }
     return r;
   },
@@ -2206,11 +2215,14 @@ const stdoutLog = console.log.bind(console);
 let json = false;
 const emit = doc => stdoutLog(JSON.stringify({ schema: 'aft-cli/1', ...doc }, null, 2));
 
+/** Flags that take no value: in `--bookends a.tour.json b.tour.json` both tours stay positional, in order. */
+const FLAGS = ['bookends'];
+
 async function main() {
   loadDotEnv();
   useInstalledTools();   // an ffmpeg `aft setup` put in <data>/tools comes first on PATH
   trustSystemCertificates();   // a company root certificate (TLS inspection) that Windows trusts: downloads, health checks, http hooks
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseArgs(process.argv.slice(2), { flags: FLAGS });
   if (args.json) { json = true; console.log = (...a) => console.error(...a); }
   // Leases (src/leases.mjs): --no-wait fails BUSY (exit 8) instead of waiting for another aft process; --wait-timeout
   // <s> waits at most that long. Environment variables, so child processes (a stage, a batch's tours) do the same.
@@ -2220,8 +2232,6 @@ async function main() {
     process.env.AFT_LEASE_TIMEOUT = String(args.waitTimeout);
   }
   gitBashCheck(process.argv.slice(2));
-  // --bookends takes no value: a word after it is the next argument (aft run --bookends my.tour.json).
-  if (typeof args.bookends === 'string' && !/^(true|false)$/.test(args.bookends)) { args._.push(args.bookends); args.bookends = true; }
   if (args.listVoices) { console.log((await listVoices()).join('\n')); return; }
   if (args.version) { console.log(JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8')).version); return; }
   const cmd = args._[0];
@@ -2243,7 +2253,7 @@ main().catch(e => {
   else if (e instanceof ConfigError || e instanceof UsageError) console.error(`error: ${e.message}`);
   else console.error(`error: ${summaryLine(Object.assign(e, { failure: e.failure ?? cls }))}`);
   if (json) {
-    const args = parseArgs(process.argv.slice(2));
+    const args = parseArgs(process.argv.slice(2), { flags: FLAGS });
     const report = lastRunDir && fs.existsSync(path.join(lastRunDir, 'report.json')) ? path.join(lastRunDir, 'report.json') : undefined;
     const sub = ['platform', 'session', 'stage', 'slides', 'slide'].includes(args._[0]) ? ` ${args._[1] ?? ''}` : '';
     emit({ command: args._[0] ? `${args._[0]}${sub}`.trim() : null, ok: false, exitCode: code, class: cls, ...(lastRunDir ? { runDir: lastRunDir } : {}), ...(report ? { report } : {}),

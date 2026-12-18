@@ -68,8 +68,11 @@ export function which(cmd) {
   return null;
 }
 
-/** Parses --key value, --flag and --key=value into an object with camelCased keys; positional args go in _. */
-export function parseArgs(argv) {
+/**
+ * Parses --key value, --flag and --key=value into an object with camelCased keys; positional args go in _. flags: keys
+ * that take no value (a word after one is the next positional argument, in place), unless that word is true or false.
+ */
+export function parseArgs(argv, { flags = [] } = {}) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -78,7 +81,8 @@ export function parseArgs(argv) {
     let k = eq < 0 ? a.slice(2) : a.slice(2, eq);
     let v = eq < 0 ? undefined : a.slice(eq + 1);
     k = k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    if (v === undefined) v = argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[++i] : true;
+    const next = argv[i + 1];
+    if (v === undefined) v = next !== undefined && !next.startsWith('--') && (!flags.includes(k) || /^(true|false)$/.test(next)) ? argv[++i] : true;
     // --answer may be given more than once (aft converse): a list.
     out[k] = k === 'answer' && out[k] !== undefined ? [out[k], v].flat() : v;
   }

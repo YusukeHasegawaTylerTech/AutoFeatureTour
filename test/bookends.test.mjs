@@ -167,9 +167,16 @@ describe('standard slides end to end', e2e({ concurrency: 1, timeout: 900000 }),
     const file = write(path.join(dir, 'gallery.tour.json'), { name: 'gallery-demo', style: 'explainer',
       scenes: [{ title: 'Shots', narration: 'Five pictures on one slide.', slide: { template: 'gallery', images: [1, 2, 3, 4, 5].map(i => ({ file: `shot-${i}.png`, caption: `Shot ${i}` })) } }] });
     const r = await cli(['validate', file]);
+    // A warning, not a failure (AGENTS.md, the schema's "images"): validate passes and the slide is drawn.
+    assert.equal(r.code, 0, r.stderr.slice(-3000));
     const md = fs.readFileSync(path.join(r.doc.runDir, 'validation.md'), 'utf8');
-    assert.match(md, /⚠ scene-01[^\n]*/, md);
-    assert.match(md, /gallery/i, md);
+    assert.match(md, /⚠ scene-01 \(gallery\): has 5 images/, md);
+    assert.doesNotMatch(md, /✘/, md);
+    assert.ok(fs.readdirSync(path.join(r.doc.runDir, 'slides')).some(f => f.endsWith('.png')), 'slide drawn');
+    // render draws it too, with the warning in its log.
+    const rr = await cli(['render', file, '--slides-only']);
+    assert.equal(rr.code, 0, rr.stderr.slice(-3000));
+    assert.match(rr.stderr, /⚠ scene-01 \(gallery\): has 5 images/);
   });
 
   test('aft slide add --template criteria --after 1 inserts scene 2, and the file still matches its schema', async () => {
