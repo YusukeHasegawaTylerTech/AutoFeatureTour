@@ -124,6 +124,20 @@ describe('protocol', () => {
     assert.equal(jsonOf(qa).data.user, 'ann', 'the child knows who asked (run.json requestedBy)');
   });
 
+  test('aft_run: size, codec, legacyRender, keepIntermediates and trace are options, passed on as flags', async () => {
+    const { result } = await server.handle({ jsonrpc: '2.0', id: 4, method: 'tools/list' });
+    const props = result.tools.find(t => t.name === 'aft_run').inputSchema.properties;
+    for (const k of ['size', 'codec', 'legacyRender', 'keepIntermediates', 'trace']) assert.ok(props[k], `aft_run has no "${k}"`);
+    assert.deepEqual(props.size.enum, ['small', 'balanced', 'archive']);
+    assert.deepEqual(props.codec.enum, ['h264', 'av1']);
+    assert.deepEqual(props.trace.enum, ['on-failure', 'always', 'off']);
+    const r = await call('aft_run', { tour: 'platforms/shop/tours/t.tour.json', target: 'qa', size: 'small', codec: 'av1', legacyRender: true, keepIntermediates: true, trace: 'always', wait: 30 });
+    assert.equal(r.result.isError, false, textOf(r));
+    assert.deepEqual(jsonOf(r).data.argv.slice(2), ['--target', 'qa', '--size', 'small', '--codec', 'av1', '--legacy-render', '--keep-intermediates', '--trace', 'always']);
+    const plain = await call('aft_run', { tour: 'platforms/shop/tours/t.tour.json', target: 'qa', legacyRender: false, keepIntermediates: false, wait: 30 });
+    assert.deepEqual(jsonOf(plain).data.argv.slice(2), ['--target', 'qa'], 'false flags are left out');
+  });
+
   test('http sessions are named after the user, and probes use the one they started', async () => {
     const s = await call('aft_session', { action: 'start', platform: 'shop', target: 'qa', wait: 30 });
     assert.deepEqual(jsonOf(s).data.argv, ['session', 'start', '--session', 'ann-shop-qa-anon', '--platform', 'shop', '--target', 'qa']);

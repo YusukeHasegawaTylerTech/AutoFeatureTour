@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../schemas/tour.schema.json",
+  "name": "perf-bench",
+  "comment": "The workstream C benchmark (test/bench/perf.bench.mjs): two browser scenes on a static page (a slow load, a click) and a slide. Synthetic data only.",
+  "pages": "pages",
+  "style": "demo",
+  "timeouts": { "action": 5000, "verify": 8000, "navigation": 30000, "optional": 1000 },
+  "scenes": [
+    {
+      "title": "Load the report",
+      "narration": "We open the weekly report and load this week's numbers. The page takes a moment to fetch them, and that wait is cut from the video.",
+      "url": "index.html",
+      "steps": [
+        { "click": { "role": "button", "name": "Load report" } },
+        { "waitFor": { "text": "Report ready" } },
+        { "verify": { "role": "table", "name": "Report" } }
+      ]
+    },
+    {
+      "title": "Save it",
+      "narration": "The numbers look right, so we save the report. A confirmation appears below the table.",
+      "steps": [
+        { "wait": 0.5 },
+        { "click": { "role": "button", "name": "Save report" } },
+        { "verify": { "role": "status" }, "text": "Saved" }
+      ]
+    },
+    {
+      "title": "Summary",
+      "narration": "That is the whole flow: load the report, check it, and save it.",
+      "slide": {
+        "kicker": "Benchmark",
+        "heading": "Load, check, save",
+        "bullets": ["The report loads in a few seconds", "The numbers are checked", "Saving shows a confirmation ✓"]
+      }
+    }
+  ]
+}

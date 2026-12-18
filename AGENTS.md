@@ -64,6 +64,7 @@ aft run      my.tour.json --speech silent                        # headless/CI: 
 aft run      my.tour.json --voice zira --rate 1                  # another narrator for this run; aft voices lists them
 aft run      my.tour.json --captions burn --highlight            # captions drawn into the video, the spoken word highlighted (see Captions)
 aft run      my.tour.json --timeline                            # a thin bar of machine time vs video time along the top (see Timeline)
+aft run      my.tour.json --size small                          # a 720p file for chat and email (see Size and codec); --codec av1: smaller still
 aft all      --story story.md --platform todomvc --llm claude                # story → script → dry run → video
 aft batch    platforms/todomvc/tours/ --reset --speech silent                # several tours in order, one reset first
 aft ui                                                                       # the local web UI (ui/README.md); Ctrl+C stops it
@@ -75,14 +76,22 @@ Add `--json` to any command for one JSON result on stdout (see "Agent primitives
 "When a run fails"). Several commands at once are safe: they wait for each other where they share an app's data, or
 see "Running several at once". Nothing prompts unless you ask (`login --manual`, `--headed --pause`).
 
-Run folder contents: `tour_<name>-<run id>.mp4` (the video, named after the run folder, e.g. `tour_TODO-202-clear-completed-20261110-115734-qqsn.mp4`, so a copy still says which run made it; runs made before have `tour.mp4`), `tour_<name>-<run id>.vtt` (captions, same name), `recording.webm` (raw browser recording),
-`clips/` (per scene), `scene-NN.wav` (narration), `timings.json` (scene windows in the recording), `timeline.json` (machine time against video time; see Timeline), `screens/`
-(a still per scene, discovery pages), `trace.zip` (Playwright trace), `tour.json` / `script.md` (generated
+Run folder contents: `tour_<name>-<run id>.mp4` (the video, named after the run folder, e.g. `tour_TODO-202-clear-completed-20261110-115734-qqsn.mp4`, so a copy still says which run made it; runs made before have `tour.mp4`), `tour_<name>-<run id>.vtt` (captions, same name),
+`footage.mp4` (the browser scenes' footage as it is in the video, trimmed, no audio: what `--reuse` takes), `timings.json` (scene windows in the recording, and `footage`: each scene's range in footage.mp4), `timeline.json` (machine time against video time; see Timeline), `compose.filter` (the ffmpeg graph that made the video), `screens/`
+(a still per scene, discovery pages), `tour.json` / `script.md` (generated
 scripts), `validation.md`, `notes.md` (the platform's notes as they were when the run started, if it has any), `discovery.json`, `run.json` (command, args, status; a dry run with blocking steps is `failed`), `ledger.json` (what was set up and
 undone), `artifacts.json` + `artifacts/` (what the run pinned), `slides/` (each slide scene's still), `source/` (the
 tour as it ran, with its slide images, upload files and `pages` folder, so `aft run <run>/source/<tour>.json` renders
 it again wherever the original was). On failure: `screens/failure.png`,
 `trace-failed.zip`, `recording-failed.webm`. `out/<name>/latest.json` points at the newest successful run.
+
+**What a run keeps.** Once its video is made, a run removes what made it (`src/intermediates.mjs`): `scene-NN.wav`
+(narration), `recording.webm` (the raw browser recording), segments and lists (`scene-NN.mp4`, `concat.txt`,
+`joined.mp4`…) and, unless it was a `--legacy-render`, `clips/`. `--keep-intermediates` keeps them all. A failed,
+partial (`--until-step`) or interrupted run keeps everything. The **Playwright trace** is kept only when a run fails
+(`trace-failed.zip`): `"trace": "always"` on the tour or platform (or `--trace always`) writes `trace.zip` on every run
+(a dry run too), `false` (or `--trace off`) none; `true` / `"on-failure"` is the default. So a run folder is a few MB,
+most of it the video.
 
 **Voices:** `aft voices` lists the installed narrators (Windows SAPI; Settings > Time & language > Speech adds more).
 Which one speaks a scene, first match wins: the scene's `"voice"`, `--voice`, the tour's `"voice"`, the platform's
@@ -109,6 +118,28 @@ platform or tour; `--no-trim` keeps the raw pacing for one run. report.json `tri
 much each scene lost. Captions add "Simulated data" over scenes a mock answered in, and a short note when a tolerated
 known issue is on screen.
 
+**Size and codec:** the video is made in **one ffmpeg encode** (`src/compose.mjs`: one graph for the trims, the scenes,
+slides and title cards, burned captions and the timeline bar, the narration and the encode), straight from
+`recording.webm`, and writes `footage.mp4` in the same pass. `"video": { "size": "small" | "balanced" | "archive",
+"codec": "h264" | "av1", "loudnorm": -16 }` on the platform or tour (the tour's win), or `--size` / `--codec` for one
+run (the flag wins):
+
+| size | picture | x264 CRF | narration | repeated frames |
+|---|---|---|---|---|
+| `small` | 1280×720 | 26 | 48 kbps | dropped (variable frame rate) |
+| `balanced` (default) | 1920×1080 | 23 | 64 kbps | dropped |
+| `archive` | 1920×1080 | 18 | 128 kbps | kept |
+
+x264 runs with `-tune stillimage` and long keyframe intervals (screen content), so a still page or a slide under its
+narration costs almost nothing. The narration is mono AAC at 48 kHz, normalised to `loudnorm` LUFS (default -16, EBU
+R128, measured in a first pass; `false` leaves it as the voice made it; silent narration is never touched).
+`--codec av1` encodes with SVT-AV1 (about 40% smaller) when ffmpeg has `libsvtav1`; without it a warning and h264.
+The Done line says what came out: `Done: <file> (41.6 s, 4.1 MB, balanced h264)`, and `--json` data has `bytes`,
+`size` and `codec`. `--legacy-render` runs the old pipeline instead (a clip per scene in `clips/`, a segment per
+scene, joined, then one more encode for burned captions and the bar), for one release.
+`AFT_X264_PRESET` (default `medium`) and `AFT_FFMPEG_THREADS` apply to both. `node test/bench/perf.bench.mjs [tour]`
+measures both ways on the same tour (sizes, render seconds, loudness, VMAF).
+
 **Timeline:** every recording writes `timeline.json` (schema `aft-timeline/1`): the machine time behind the video,
 measured, per phase (`generate`: the generate run whose folder the tour is in; `validate`: checks of the same tour
 file since its last video; `setup`: app, sign-in and test data before the first scene, cleanup after the last;
@@ -120,7 +151,7 @@ this run's work (reused scenes count the earlier run's time; `--from-stage` leav
 "timeline": true }` (or `{ "bar", "include": [phases], "slowOver": 3, "labelOver": 2, "height": 6, "position": "top" }`) on the platform
 or tour, or `--timeline [top|bottom]` / `--no-timeline` / `--timeline-include setup,render` for one run, burns a thin bar along
 the top of the video (`"position": "bottom"` or `--timeline bottom` for the other edge; players cover the bottom with
-their controls) in the captions' pass, or one encode of its own: its length is the machine time, solid where
+their controls) in the video's one encode: its length is the machine time, solid where
 the video plays in real time, faint where a wait was skipped, amber where a skipped page load / `waitFor` /
 `waitForResponse` took over `slowOver` seconds; a playhead jumps across each skip, with "skipped 0:18" (and what:
 setup, off camera, slow wait) over it for a moment, and the summary line in the last seconds. The UI's tour page has a
@@ -137,7 +168,7 @@ right after "the", "to", "because"… `"video": { "captions": { "preset", "mode"
 platform or tour (merged key by key, the tour's win); for one run: `--captions burn`, `--caption-style bold`,
 `--highlight [word|karaoke|box]`, `--chars-per-line 32`, `--caption-lines 1`, `--caption-words 6`, `--no-captions`.
 `file` (default): the `.vtt` beside the video. `soft`: also a subtitle track inside the mp4. `burn`: drawn into the
-picture with ffmpeg's libass (`captions.ass`, one more encode); `highlight` colours the word being said, with
+picture with ffmpeg's libass (`captions.ass`, in the video's one encode); `highlight` colours the word being said, with
 `karaoke` every word so far, with `box` puts a box of `highlightColor` behind it; `activeScale` (e.g. 1.15) makes it
 pop (it grows over `popIn` ms and shrinks back over `popOut` ms). `outline` > 0 outlines the letters instead of the box
 behind the caption. **Presets** set a whole look (keys beside them win): `classic` (default), `bold` (burned in,
@@ -156,9 +187,12 @@ fixtures, mocks, known issues; the `pages` folder's contents). Browser state car
 unchanged browser scenes at the start are reused, in order; from the first changed one on, everything is recorded.
 Scenes are paired by position among browser scenes, so adding, removing or editing slides never forces a recording.
 - No browser scene changed: the browser, app and login aren't started; slides are drawn and every scene is narrated
-  afresh over the old clips. The app wasn't run, so report.json is the earlier run's, with `reusedFrom` and a warning.
+  afresh over the old footage. The app wasn't run, so report.json is the earlier run's, with `reusedFrom` and a warning.
 - Some changed: the unchanged ones before it run again (fast, unfilmed: their steps and checks still count) to reach
-  the app's state, then recording starts at the first changed scene; the old clips replace the fast footage.
+  the app's state, then recording starts at the first changed scene; the old footage replaces the fast footage.
+- The footage is the earlier run's `footage.mp4` (its range per scene in that run's `timings.json` `footage`), else
+  its `clips/<scene>.mp4` (runs made before, and `--legacy-render` runs). Every run writes a `footage.mp4` of its own,
+  reused scenes included, so it can be reused in turn.
 - A run made before reuse.json existed is compared through its `source/` tour, with today's platform files (logged).
 `--record-again 3,5` records those scenes (and, as always, everything after the first of them) even though they
 are unchanged. The UI's tour page (MAKE VIDEO) shows the plan per browser scene (♻ reuse / 🎬 record) from
@@ -191,7 +225,12 @@ Every run writes `report.json` (schema `aft-report/1`, written after each scene 
 failing request or browser error during that step, e.g. `GET /internal/DynamicReports/Modules 500`, kept apart from
 earlier unrelated ones), **look next**, **criteria so far**. Then the failing step, the warnings (ambiguous targets,
 pages that never settled, app errors that didn't fail the step) and every step. Actions that time out are retried
-(`"retries"`, default 1); checks never are. A failed run writes **no** video. It keeps
+(`"retries"`, default 1); checks never are. A dry run (`aft validate`) fails fast: after a blocking failure the rest of
+that scene isn't run, and a following scene without a `url` (it would start from a broken state) isn't either; the next
+scene with a `url` starts again from it. Those steps are listed as **not reached** (validation.json `notReached`,
+validation.md "Not reached (N steps)", each with its reason), never counted as failed; fix the first failure and they
+run again. After a lookup in a scene misses, later actions in it look for at most `timeouts.afterMiss` (default 3 s);
+checks keep their own timeout. A failed run writes **no** video. It keeps
 `recording-failed.webm`, `screens/failure.png`, `trace-failed.zip` and a **triage bundle**:
 
 ```
@@ -201,7 +240,7 @@ pages that never settled, app errors that didn't fail the step) and every step. 
   page/aria.yml             accessibility snapshot at the failure · page/page.json (URL, title) · page/text.txt · page/dom.html
   screenshot.png            (PII mask applied) · login-failure.png for LOGIN failures
   console.json  network.json  every console error / failed request, with the step that was running ("stepKey")
-  trace.zip                 Playwright trace (full network traffic, cookies, DOM: sensitive; "trace": false turns it off)
+  trace.zip                 Playwright trace, from trace-failed.zip (full network traffic, cookies, DOM: sensitive; "trace": false turns it off)
   PROMPT.md                 a brief for any AI assistant, about triaging the run
   notes.md                  the platform's notes at the start of the run (PROMPT.md includes them)
 ```
@@ -597,7 +636,7 @@ stdout is then exactly one JSON document and every log line goes to stderr.
 ```
 
 `ok`, `exitCode` and `class` follow the exit-code table above; `data` is the command's result (`validate`:
-`{ steps, failed, blocking, report }`; `run`: `{ video, seconds }`; `doctor`: `{ ok, checks }`; `platform list`:
+`{ steps, failed, blocking, notReached, report }`; `run`: `{ video, seconds, bytes, size, codec }`; `doctor`: `{ ok, checks }`; `platform list`:
 `{ platforms }`…) and is kept on failure when there is one (a failing `validate` still returns its table).
 Nested documents have their own `schema`: `aft-snapshot/1`, `aft-locate/1`, `aft-try-step/1`, `aft-session/1`,
 `aft-doctor/1`, `aft-report/1`.
@@ -1046,7 +1085,7 @@ tour.json → a run (platform composition, launch/attach, login, hooks, fixtures
 fixtures, init · `platform-cli.mjs` `aft platform` · `session.mjs` / `session-daemon.mjs` sessions, snapshot, locate,
 try-step · `stage.mjs` / `stage-daemon.mjs` do / redo until here · `cli-app.mjs` the app a command targets · `recorder.mjs` Tour (paced recording, cursor, trace, mask) · `discover.mjs` crawl ·
 `plan.mjs` heuristic and Claude planners, stories · `converse.mjs` generate as a conversation · `capture.mjs` recording by hand ·
-`narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
+`narrate-timing.mjs` scene timing · `timeline.mjs` machine time vs video time, the bar · `render.mjs` ffmpeg helpers, encode settings (sizes, codecs, loudness), the legacy pipeline · `compose.mjs` the video as one ffmpeg graph (footage.mp4; look hooks) · `intermediates.mjs` what a finished run removes · `captions.mjs` caption cues, .vtt / .ass · `slides.mjs` slide scenes, pages, document outlines · `tts.mjs` speech (SAPI `tts-sapi.ps1`, Piper `tts-piper.py`) · `auth.mjs` saved logins ·
 `doctor.mjs` checks · `leases.mjs` leases between aft processes (heartbeats, run slots) · `workarounds.mjs` known issues (merge, checkpoint, matching) · `review.mjs` evidence, findings,
 decisions, verdict · `fix.mjs` AI fix proposals (`suggest-fix`) · `ledger.mjs` ledger.json, run tags · `fixtures.mjs`
 hooks, fixture items, browser fixtures, artifacts, `aft cleanup` / `aft reset` · `batch.mjs` `aft batch` · `findings.mjs` a run's findings summary · `notes.mjs` platform notes · `daemon-calls.mjs` call ids, kept results · `mcp.mjs` the MCP server: tools, jobs, policy, stdio · `mcp-http.mjs` its HTTP transport, tokens, signed links, audit. Tests: see "Tests" below.
