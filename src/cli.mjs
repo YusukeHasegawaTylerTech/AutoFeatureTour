@@ -394,7 +394,8 @@ function endRun(r, status, extra = {}) {
   if (!r.dir.startsWith(r.base)) return; // --out elsewhere: no shared index
   // One short appended line per run; latest.json is written to a unique temp name and renamed over the old one.
   fs.appendFileSync(path.join(r.base, 'runs.jsonl'), JSON.stringify({ dir: path.basename(r.dir), command: r.info.command, status, at: r.info.finishedAt, ...extra }) + '\n');
-  if (status === 'done') {
+  // `aft make` records into a run folder of its own (which wrote latest.json): it points at the video, not at make's.
+  if (status === 'done' && r.info.command !== 'make') {
     const tmp = path.join(r.base, `.latest-${process.pid}-${Date.now()}.json`);
     fs.writeFileSync(tmp, JSON.stringify({ dir: r.dir, command: r.info.command, at: r.info.finishedAt, ...extra }, null, 2));
     fs.renameSync(tmp, path.join(r.base, 'latest.json'));

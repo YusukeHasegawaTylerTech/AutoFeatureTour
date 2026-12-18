@@ -607,7 +607,7 @@ Nested documents have their own `schema`: `aft-snapshot/1`, `aft-locate/1`, `aft
 |---|---|
 | `aft session start --platform <p> [--target <env>] [--role <r>]` | opens a warm, signed-in browser (launching or attaching to the app as a run does) and keeps it; `status`, `stop` (stops only what it started; `--all`) |
 | `aft snapshot [--url <path>] [--screenshot]` | `{ url, title, aria, text }`: the ARIA tree is the names steps can target |
-| `aft locate "<target>"` | `{ resolved, strategy, uses, ambiguous, matches[], strategies[], alternatives[] }`: what a step with this target would act on, without acting |
+| `aft locate "<target>"` | `{ resolved, strategy, uses, ambiguous, matches[], strategies[], alternatives[] }`: what a step with this target would act on, without acting (the same rules as a step: `within`, `frame`, `nth`) |
 | `aft try-step '<step or [steps]>' [--url <path>]` | performs them live (fragments and code steps too) and returns each step's report entry, network/console errors during them and the ARIA tree after; exit code = the class |
 | `aft session wait [<call id>] [--session <name>] [--timeout <s>]` | waits for a session (or stage) call the CLI stopped waiting for, by id (none: the running one, else the last finished) and prints that call's own result document and exit code/class; `--timeout` running out: exit 1, `data.running: true` |
 
@@ -819,7 +819,20 @@ The make run folder, `out/<story id>/<YYYYMMDD-HHMMSS>-<id>/` (stderr says `make
 and an agent can follow it): `{ schema, ref, story: { id, title, criteria }, platform, env, phase, round, rounds, turn,
 message, startedAt, updatedAt, result }`, phase one of intake, platform, login, exploring, repairing, recording,
 publishing, done, blocked, failed; `result: { state: passed | blocked | failed, verdict, video, recordRun, tour, repair,
-assumptions, blocker, published }`, which is also `--json`'s `data`.
+assumptions, blocker, published }`, which is also `--json`'s `data`. The video is in `result.recordRun`, and
+`out/<story id>/latest.json` points at that recording, never at the make folder.
+
+**Discovery for the planner** (`src/discover.mjs`, used by `aft make`, `generate` and `platform discover`): each page's
+`discovery.json` entry also has its `testIds` and hand-written `ids` (framework-made ones such as `:r1:` or
+`mat-input-3` are left out), each with its role and name, its ARIA snapshot (`aria`, cut at 6000 characters) and
+`opened`: what each tab and menu button (`aria-haspopup`) reveals, one level deep, at most 5 of each. It never clicks a
+menu's items or a name that looks destructive (log out, delete, remove, reset…), and undoes each click (Escape, a
+reload). So the first draft names real targets, and needs fewer repair rounds.
+
+**UI.** The start page has one box, "Ticket or story → MAKE VIDEO": a key, an issue URL or story text (and the app's
+URL, and Publish). It runs `aft make` as a job, follows `make.json` (`GET /api/make?run=<run>`, `GET /api/make/latest`)
+with the phase (exploring turn n, repair round 2/4, recording), then shows the result card: the video, the verdict,
+what it assumed, the blocker and its screenshot when blocked, and the posted comment's link.
 
 **Publishing** happens **only with `--publish`**, never otherwise, and never in tests (they answer every Jira request from a recorded
 file, `AFT_JIRA_FIXTURES=<file.json>`, and append writes to `<file>.posted.jsonl`). It posts one comment on the issue:
